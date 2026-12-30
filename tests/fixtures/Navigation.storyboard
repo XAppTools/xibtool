@@ -1,0 +1,43 @@
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" useAutolayout="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="nav">
+    <scenes>
+        <scene sceneID="one"><objects>
+            <navigationController id="nav" storyboardIdentifier="Start" sceneMemberID="viewController">
+                <navigationBar key="navigationBar" id="bar"/>
+                <connections><segue destination="home" kind="relationship" relationship="rootViewController" id="root-link"/></connections>
+            </navigationController>
+        </objects></scene>
+        <scene sceneID="two"><objects>
+            <viewController id="home" customClass="Dashboard" customModuleProvider="target" sceneMemberID="viewController">
+                <view key="view" id="main">
+                    <rect key="frame" x="0" y="0" width="390" height="844"/>
+                    <subviews>
+                        <button id="open" buttonType="system" translatesAutoresizingMaskIntoConstraints="NO">
+                            <rect key="frame" x="16" y="60" width="100" height="44"/>
+                            <state key="normal" title="Apri"/>
+                            <connections>
+                                <action selector="didTap:" destination="home" eventType="touchUpInside" id="tap"/>
+                                <segue destination="detail" kind="show" identifier="ShowDetail" id="show"/>
+                            </connections>
+                        </button>
+                    </subviews>
+                    <viewLayoutGuide key="safeArea" id="safe"/>
+                    <constraints>
+                        <constraint firstItem="open" firstAttribute="top" secondItem="safe" secondAttribute="top" constant="16" priority="750" id="space"/>
+                        <constraint firstItem="open" firstAttribute="width" secondItem="open" secondAttribute="height" multiplier="2:1" id="ratio"/>
+                    </constraints>
+                </view>
+                <connections>
+                    <outlet property="openButton" destination="open" id="link"/>
+                    <outletCollection property="controls" destination="open" collectionClass="NSMutableArray" id="collection"/>
+                </connections>
+            </viewController>
+        </objects></scene>
+        <scene sceneID="three"><objects>
+            <viewController storyboardIdentifier="Detail" id="detail" sceneMemberID="viewController">
+                <view key="view" id="content">
+                    <rect key="frame" x="0" y="0" width="390" height="844"/>
+                </view>
+            </viewController>
+        </objects></scene>
+    </scenes>
+</document>

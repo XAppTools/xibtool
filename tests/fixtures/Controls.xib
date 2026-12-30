@@ -1,0 +1,23 @@
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" targetRuntime="iOS.CocoaTouch" useAutolayout="YES">
+  <objects>
+    <placeholder placeholderIdentifier="IBFilesOwner" id="owner">
+      <connections><outlet property="titleLabel" destination="title" id="outlet"/></connections>
+    </placeholder>
+    <stackView id="root" customClass="Panel" customModuleProvider="target" translatesAutoresizingMaskIntoConstraints="NO">
+      <rect key="frame" x="0" y="0" width="280" height="50"/>
+      <subviews>
+        <label id="title" text="Città" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO">
+          <rect key="frame" x="0" y="0" width="160" height="50"/>
+          <fontDescription key="fontDescription" type="system" weight="bold" pointSize="18"/>
+          <nil key="textColor"/>
+          <nil key="highlightedColor"/>
+        </label>
+        <button id="ok" buttonType="system" translatesAutoresizingMaskIntoConstraints="NO">
+          <rect key="frame" x="160" y="0" width="120" height="50"/>
+          <state key="normal" title="OK"/>
+        </button>
+      </subviews>
+      <constraints><constraint id="size" firstItem="title" firstAttribute="width" secondItem="ok" secondAttribute="width" multiplier="4:3"/></constraints>
+    </stackView>
+  </objects>
+</document>

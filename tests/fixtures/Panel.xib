@@ -1,0 +1,9 @@
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" targetRuntime="iOS.CocoaTouch" useAutolayout="YES" useTraitCollections="YES">
+  <objects>
+    <placeholder placeholderIdentifier="IBFilesOwner" id="-1"/>
+    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="root2">
+      <rect key="frame" x="0" y="0" width="260" height="120"/>
+      <color key="backgroundColor" red="0.2" green="0.4" blue="0.8" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+    </view>
+  </objects>
+</document>

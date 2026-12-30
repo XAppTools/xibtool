@@ -1,0 +1,25 @@
+[package]
+name = "xibtool"
+version = "0.1.0"
+license = "Apache-2.0"
+edition = "2024"
+description = "Standalone iOS Interface Builder compiler for XAppStudio"
+publish = false
+repository = "https://github.com/XAppTools/xibtool"
+
+[[bin]]
+name = "xapp-ibtool"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+clap = { version = "4.5", features = ["derive"] }
+roxmltree = "0.21.3"
+tempfile = "3.27"
+
+plist = "1.8"
+
+[dev-dependencies]
+hex = "0.4"
+sha2 = "0.11"

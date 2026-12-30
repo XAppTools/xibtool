@@ -1,0 +1,20 @@
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" targetRuntime="iOS.CocoaTouch" useAutolayout="YES" launchScreen="YES" initialViewController="vc1">
+  <scenes><scene sceneID="scene1"><objects>
+    <viewController id="vc1" sceneMemberID="viewController">
+      <view key="view" contentMode="scaleToFill" id="root1">
+        <subviews><imageView id="bg" image="Background"/><imageView id="logo" image="Logo" contentMode="center"/></subviews>
+        <constraints>
+          <constraint firstItem="bg" firstAttribute="leading" secondItem="root1" secondAttribute="leading" id="bg-leading"/>
+          <constraint firstItem="bg" firstAttribute="top" secondItem="root1" secondAttribute="top" id="bg-top"/>
+          <constraint firstItem="bg" firstAttribute="trailing" secondItem="root1" secondAttribute="trailing" id="bg-trailing"/>
+          <constraint firstItem="bg" firstAttribute="bottom" secondItem="root1" secondAttribute="bottom" id="bg-bottom"/>
+          <constraint firstItem="logo" firstAttribute="leading" secondItem="root1" secondAttribute="leading" id="logo-leading"/>
+          <constraint firstItem="logo" firstAttribute="top" secondItem="root1" secondAttribute="top" id="logo-top"/>
+          <constraint firstItem="logo" firstAttribute="trailing" secondItem="root1" secondAttribute="trailing" id="logo-trailing"/>
+          <constraint firstItem="logo" firstAttribute="bottom" secondItem="root1" secondAttribute="bottom" id="logo-bottom"/>
+          </constraints>
+        <color key="backgroundColor" red="0.2" green="0.4" blue="0.8" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+      </view>
+    </viewController>
+  </objects></scene></scenes>
+</document>
