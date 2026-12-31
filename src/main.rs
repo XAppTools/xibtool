@@ -1,9 +1,12 @@
+mod appkit;
 mod colour;
+mod diagnostics;
 mod link;
 mod nib;
 mod storyboard;
 mod xml;
 use clap::Parser;
+use diagnostics::Diagnostics;
 
 use anyhow::{Context, Result, bail, ensure};
 use roxmltree::{Document, Node, ParsingOptions};
@@ -16,7 +19,7 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(name = "xapp-ibtool", version)]
+#[command(version)]
 struct Options {
     #[command(flatten)]
     action: Action,
@@ -24,7 +27,7 @@ struct Options {
     module: Option<String>,
     #[arg(long)]
     minimum_deployment_target: Option<String>,
-    #[arg(long, value_parser=["iphone","ipad"])]
+    #[arg(long, value_parser=["iphone","ipad","mac"])]
     target_device: Vec<String>,
     #[arg(long)]
     warnings: bool,
@@ -32,16 +35,28 @@ struct Options {
     errors: bool,
     #[arg(long)]
     notices: bool,
-    #[arg(long, value_parser=["human-readable-text"])]
+    #[arg(long, value_parser=["human-readable-text","xml1","binary1"])]
     output_format: Option<String>,
-    #[arg(long, value_parser=["iphoneos","iphonesimulator"])]
+    #[arg(long, value_parser=["iphoneos","iphonesimulator","macosx"])]
     platform: Option<String>,
+    /// Choose the UIKit archive format. Both modes run locally.
+    #[arg(long, value_enum)]
+    cocoatouch_compiler_mode: Option<storyboard::CompilerMode>,
+    #[arg(long, value_parser=["YES"], conflicts_with_all=["link","generate_strings_file","localizable_strings"])]
+    flatten: Option<String>,
+    #[arg(long, conflicts_with_all=["link","generate_strings_file","localizable_strings"])]
+    reference_external_strings_file: bool,
+    #[arg(long, value_name="LOCALE:FILE", conflicts_with_all=["link","generate_strings_file","localizable_strings"])]
+    companion_strings_file: Vec<String>,
+    /// Apply translations to the compiled resource.
+    #[arg(long, conflicts_with_all=["link","generate_strings_file","localizable_strings","reference_external_strings_file","companion_strings_file"])]
+    import_strings_file: Option<PathBuf>,
     #[arg(required = true)]
     input: Vec<PathBuf>,
 }
 
 #[derive(clap::Args)]
-#[group(required = true, multiple = false)]
+#[group(multiple = false)]
 struct Action {
     /// Compile one XIB or storyboard to a new output path.
     #[arg(long)]
@@ -52,16 +67,27 @@ struct Action {
     /// Export the localizable keys and development text in UTF-8.
     #[arg(long)]
     generate_strings_file: Option<PathBuf>,
+    /// Print translatable properties grouped by object identifier.
+    #[arg(long)]
+    localizable_strings: bool,
     /// Resolve storyboard references and publish the packages in a resource directory.
     #[arg(long)]
     link: Option<PathBuf>,
 }
 
-fn run(args: &Options) -> Result<()> {
+fn run(args: &Options, log: &mut Diagnostics) -> Result<()> {
     if let Some(dir) = &args.action.link {
+        ensure!(
+            args.platform.as_deref() != Some("macosx"),
+            "AppKit storyboard linking is unsupported"
+        );
         storyboard::check_target(args.minimum_deployment_target.as_deref())
             .map_err(anyhow::Error::msg)?;
-        return link::link(&args.input, dir, args.notices);
+        return link::link(&args.input, dir, |path| {
+            if args.notices {
+                log.notice(path, "storyboard collegato");
+            }
+        });
     }
     let [input] = args.input.as_slice() else {
         bail!("Specifica un solo documento da compilare")
@@ -72,29 +98,43 @@ fn run(args: &Options) -> Result<()> {
             Some("xib") => "nib",
             _ => bail!("Usa un file .xib o .storyboard"),
         };
-        dir.join(input.file_name().context("Nome input mancante")?)
-            .with_extension(ext)
+        Some(
+            dir.join(input.file_name().context("Nome input mancante")?)
+                .with_extension(ext),
+        )
     } else {
         args.action
             .compile
-            .as_ref()
-            .or(args.action.generate_strings_file.as_ref())
-            .context("Destinazione mancante")?
             .clone()
+            .or_else(|| args.action.generate_strings_file.clone())
     };
-    compile(args, input, &out).with_context(|| input.display().to_string())?;
-    if args.notices {
-        eprintln!("{}: note: {}", input.display(), out.display());
+    if let Some(path) = &out {
+        match fs::symlink_metadata(path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+            Err(err) => return Err(err.into()),
+            Ok(_) => bail!("Destinazione già esistente: {}", path.display()),
+        }
+    } else {
+        ensure!(
+            args.action.localizable_strings || args.warnings || args.errors || args.notices,
+            "Specifica un'azione o una verifica"
+        );
+        ensure!(
+            args.companion_strings_file.is_empty()
+                && args.import_strings_file.is_none()
+                && !args.reference_external_strings_file
+                && args.flatten.is_none(),
+            "Specifica una destinazione di compilazione"
+        );
+    }
+    compile(args, input, out.as_deref(), log).with_context(|| input.display().to_string())?;
+    if let Some(path) = out.filter(|_| args.notices) {
+        log.notice(input, &path.display().to_string());
     }
     Ok(())
 }
 
-fn compile(args: &Options, input: &Path, out: &Path) -> Result<()> {
-    match fs::symlink_metadata(out) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
-        Err(err) => return Err(err.into()),
-        Ok(_) => bail!("Destinazione già esistente: {}", out.display()),
-    }
+fn compile(args: &Options, input: &Path, out: Option<&Path>, log: &mut Diagnostics) -> Result<()> {
     let mut xml = String::new();
     const LIMIT: u64 = 32 * 1024 * 1024;
     fs::File::open(input)?
@@ -117,10 +157,33 @@ fn compile(args: &Options, input: &Path, out: &Path) -> Result<()> {
         root.has_tag_name("document")
             && matches!(
                 root.attribute("targetRuntime"),
-                Some("iOS.CocoaTouch" | "iOS.CocoaTouch.iPad")
+                Some("iOS.CocoaTouch" | "iOS.CocoaTouch.iPad" | "MacOSX.Cocoa")
             ),
-        "Serve un documento Interface Builder iOS"
+        "Serve un documento Interface Builder iOS o macOS"
     );
+    let mac = root.attribute("targetRuntime") == Some("MacOSX.Cocoa");
+    ensure!(
+        args.platform
+            .as_deref()
+            .is_none_or(|platform| (platform == "macosx") == mac),
+        "Interface Builder document runtime does not match --platform"
+    );
+    ensure!(
+        args.target_device
+            .iter()
+            .all(|device| (device == "mac") == mac),
+        "Interface Builder document runtime does not match --target-device"
+    );
+    if mac {
+        ensure!(
+            args.cocoatouch_compiler_mode.is_none(),
+            "Cocoa Touch compiler mode is unavailable for AppKit"
+        );
+        ensure!(
+            root.attribute("launchScreen") != Some("YES"),
+            "AppKit does not support iOS launch screens"
+        );
+    }
     if root.attribute("targetRuntime") == Some("iOS.CocoaTouch.iPad")
         && !args.target_device.is_empty()
     {
@@ -220,41 +283,66 @@ fn compile(args: &Options, input: &Path, out: &Path) -> Result<()> {
             );
         }
     }
-    let strings = args
-        .action
-        .generate_strings_file
-        .as_ref()
-        .map(|_| RefCell::new(BTreeMap::new()));
+    let strings = (args.action.generate_strings_file.is_some() || args.action.localizable_strings)
+        .then(|| RefCell::new(BTreeMap::new()));
+    let imported = args
+        .import_strings_file
+        .as_deref()
+        .map(|path| read_translations(path).with_context(|| path.display().to_string()))
+        .transpose()?;
     let options = storyboard::Options {
+        mode: args.cocoatouch_compiler_mode,
+        imported: imported.as_ref(),
         module: args.module.as_deref(),
         minimum_os: args.minimum_deployment_target.as_deref(),
-        is_base: strings.is_some() || storyboard::is_base(input, out),
+        is_base: strings.is_some()
+            || args.reference_external_strings_file
+            || !args.companion_strings_file.is_empty()
+            || (imported.is_none() && storyboard::is_base(input, out.unwrap_or(input))),
         strings: strings.as_ref(),
     };
     let name = input
         .file_stem()
         .and_then(|s| s.to_str())
         .context("Nome non UTF-8")?;
-    let compiled = storyboard::compile_for(&document, name, options).map_err(anyhow::Error::msg)?;
-    let unused = storyboard::unused_settings(&document);
-    ensure!(unused.is_empty(), "{}", unused.join("\n"));
-    if args.warnings {
+    let compiled = if mac {
+        appkit::compile(root, name, options)?
+    } else {
+        let compiled =
+            storyboard::compile_for(&document, name, options).map_err(anyhow::Error::msg)?;
+        let unused = storyboard::unused_settings(&document);
+        ensure!(unused.is_empty(), "{}", unused.join("\n"));
+        compiled
+    };
+    if args.warnings && !mac {
         for warning in storyboard::target_warning(options.minimum_os)
             .into_iter()
-            .chain(storyboard::warnings(&document, options.is_base))
+            .chain(storyboard::warnings(&document, options))
         {
-            if args.output_format.is_some() {
-                eprintln!("{}: warning: {warning}", input.display());
-            } else {
-                eprintln!("warning: {warning}");
-            }
+            log.warning(input, &warning);
         }
     }
+    let Some(out) = out else {
+        if let Some(strings) = strings {
+            log.strings(strings.into_inner())?;
+        }
+        return Ok(());
+    };
     if let Some(strings) = strings {
         let mut file = tempfile::NamedTempFile::new_in(
             out.parent().context("Percorso di output non valido")?,
         )?;
-        for (key, value) in strings.into_inner() {
+        let mut entries = BTreeMap::new();
+        for (id, values) in strings.into_inner() {
+            for (property, value) in values {
+                let key = format!("{id}.{property}");
+                ensure!(
+                    entries.insert(key.clone(), value).is_none(),
+                    "Chiave duplicata: {key}"
+                );
+            }
+        }
+        for (key, value) in entries {
             writeln!(
                 file,
                 "\"{}\" = \"{}\";",
@@ -268,9 +356,110 @@ fn compile(args: &Options, input: &Path, out: &Path) -> Result<()> {
     if let Some(dir) = &args.action.compilation_directory {
         fs::create_dir_all(dir)?;
     }
+    let companions = publish_translations(&args.companion_strings_file, out)?;
+    if let Err(error) = publish_document(input, out, compiled.files) {
+        for path in companions {
+            fs::remove_file(&path)
+                .with_context(|| format!("Pulizia di {} dopo {error}", path.display()))?;
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn read_translations(path: &Path) -> Result<BTreeMap<String, String>> {
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= LIMIT,
+        "File di traduzioni oltre 32 MiB"
+    );
+    if bytes.starts_with(b"bplist00") {
+        return Ok(plist::from_bytes(&bytes)?);
+    }
+    let text = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+        let (pairs, remainder) = bytes[2..].as_chunks::<2>();
+        ensure!(remainder.is_empty(), "Testo UTF-16 incompleto");
+        let decode = if bytes[0] == 0xff {
+            u16::from_le_bytes
+        } else {
+            u16::from_be_bytes
+        };
+        let units = pairs.iter().copied().map(decode);
+        char::decode_utf16(units).collect::<Result<String, _>>()?
+    } else {
+        String::from_utf8(bytes)?
+    };
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    if text.starts_with('<') {
+        return Ok(plist::from_reader_xml(text.as_bytes())?);
+    }
+    // A .strings file is the body of an OpenStep dictionary.
+    let reader = b"{\n"
+        .as_slice()
+        .chain(text.as_bytes())
+        .chain(b"\n}".as_slice());
+    Ok(plist::from_reader_ascii(reader)?)
+}
+
+fn publish_translations(entries: &[String], out: &Path) -> Result<Vec<PathBuf>> {
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let base = out
+        .parent()
+        .filter(|p| p.ends_with("Base.lproj"))
+        .context("Usa una destinazione in Base.lproj per --companion-strings-file")?;
+    let root = base.parent().context("Cartella delle risorse mancante")?;
+    let name =
+        Path::new(out.file_name().context("Nome output mancante")?).with_extension("strings");
+    let mut locales = HashSet::new();
+    let mut staged = Vec::new();
+    for entry in entries {
+        let (locale, source) = entry
+            .split_once(':')
+            .context("Usa LOCALE:FILE per --companion-strings-file")?;
+        ensure!(
+            !locale.is_empty()
+                && locale
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                && !locale.eq_ignore_ascii_case("Base")
+                && locales.insert(locale.to_ascii_lowercase()),
+            "Lingua non valida o duplicata: {locale}"
+        );
+        let mut input = fs::File::open(source).with_context(|| source.to_owned())?;
+        ensure!(input.metadata()?.is_file(), "Serve un file di traduzioni");
+        let dir = root.join(format!("{locale}.lproj"));
+        fs::create_dir_all(&dir)?;
+        ensure!(
+            fs::symlink_metadata(&dir)?.is_dir(),
+            "Cartella lingua non valida"
+        );
+        let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+        std::io::copy(&mut input, &mut temp)?;
+        staged.push((temp, dir.join(&name)));
+    }
+    let mut created = Vec::new();
+    for (temp, path) in staged {
+        if let Err(error) = temp.persist_noclobber(&path) {
+            for file in created {
+                fs::remove_file(file).with_context(|| format!("Pulizia dopo {error}"))?;
+            }
+            return Err(error).with_context(|| path.display().to_string());
+        }
+        created.push(path);
+    }
+    Ok(created)
+}
+
+fn publish_document(input: &Path, out: &Path, files: Vec<storyboard::CompiledFile>) -> Result<()> {
     match input.extension().and_then(|s| s.to_str()) {
         Some("xib") => {
-            let [file] = compiled.files.as_slice() else {
+            let [file] = files.as_slice() else {
                 bail!("Numero di file NIB non valido")
             };
             let bytes = &file.bytes;
@@ -282,7 +471,7 @@ fn compile(args: &Options, input: &Path, out: &Path) -> Result<()> {
         }
         Some("storyboard") => {
             let mut names = HashSet::new();
-            for f in &compiled.files {
+            for f in &files {
                 ensure!(
                     !f.name
                         .contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
@@ -292,7 +481,7 @@ fn compile(args: &Options, input: &Path, out: &Path) -> Result<()> {
                 );
             }
             fs::create_dir(out)?;
-            for storyboard::CompiledFile { name, bytes } in compiled.files {
+            for storyboard::CompiledFile { name, bytes } in files {
                 if let Err(err) =
                     fs::File::create_new(out.join(&name)).and_then(|mut f| f.write_all(&bytes))
                 {
@@ -317,12 +506,24 @@ fn main() -> Result<std::process::ExitCode> {
     let args = Options::parse();
     std::thread::Builder::new()
         .stack_size(32 * 1024 * 1024)
-        .spawn(move || match run(&args) {
-            Err(error) if args.errors || args.output_format.is_some() => {
-                eprintln!("{}: error: {error:#}", args.input[0].display());
-                Ok(std::process::ExitCode::FAILURE)
+        .spawn(move || {
+            let mut log = Diagnostics::new(
+                args.output_format
+                    .as_deref()
+                    .or(args.action.localizable_strings.then_some("xml1")),
+            );
+            let result = run(&args, &mut log);
+            if let Err(error) = result {
+                if !args.errors && args.output_format.is_none() && !args.action.localizable_strings
+                {
+                    return Err(error);
+                }
+                log.error(&args.input[0], &format!("{error:#}"));
+                log.finish()?;
+                return Ok(std::process::ExitCode::FAILURE);
             }
-            result => result.map(|_| std::process::ExitCode::SUCCESS),
+            log.finish()?;
+            Ok(std::process::ExitCode::SUCCESS)
         })?
         .join()
         .map_err(|_| anyhow::anyhow!("Errore interno del compilatore"))?

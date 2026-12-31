@@ -469,7 +469,13 @@ pub(super) fn add_controller<'a>(
         let has_supplementary = inside
             .iter()
             .any(|(held, _)| held.relationship == "supplementaryViewController");
-        controller::split_view(element, has_supplementary, compact, &mut attributes)?;
+        controller::split_view(
+            graph.context.simulator_layout(),
+            element,
+            has_supplementary,
+            compact,
+            &mut attributes,
+        )?;
     }
     if let Some(bar) = navigation_bar {
         if is_navigation && !held.is_empty() {
@@ -485,7 +491,8 @@ pub(super) fn add_controller<'a>(
             attributes.push(("UIToolbar", at(bar)));
         }
         let is = |name, value| element.attribute(name) == Some(value);
-        for (key, is_set) in [
+        let simulator = graph.context.simulator_layout();
+        let mut flags = [
             ("UINavigationBarHidden", is("navigationBarHidden", "YES")),
             ("UIToolbarShown", is("toolbarHidden", "NO")),
             (
@@ -502,9 +509,20 @@ pub(super) fn add_controller<'a>(
             ),
             (
                 "UINavigationControllerHidesBarsOnTap",
-                is("hidesBarsOnSwipe", "YES"),
+                is(
+                    if simulator {
+                        "hidesBarsOnTap"
+                    } else {
+                        "hidesBarsOnSwipe"
+                    },
+                    "YES",
+                ),
             ),
-        ] {
+        ];
+        if simulator {
+            flags.swap(2, 3);
+        }
+        for (key, is_set) in flags {
             attributes.extend(is_set.then_some((key, Value::Empty)));
         }
         if element.attribute("allowsImageEditing") == Some("YES") {

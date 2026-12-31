@@ -176,6 +176,7 @@ pub(super) fn presentation(
 /// What a split view controller has after what every controller has. `compact` is the one for a
 /// small screen.
 pub(super) fn split_view(
+    simulator: bool,
     element: &Element,
     has_supplementary: bool,
     compact: Option<usize>,
@@ -223,7 +224,7 @@ pub(super) fn split_view(
     let edge = choice(element, "primaryEdge", &["leading", "trailing"])?;
     let edge = edge.unwrap_or(Value::Small(0));
     attributes.push(("UISplitViewControllerPrimaryEdge", edge));
-    for (name, key, names) in [
+    let mut options = [
         (
             "primaryBackgroundStyle",
             "UISplitViewControllerPrimaryBackgroundStyle",
@@ -247,7 +248,11 @@ pub(super) fn split_view(
             "UISplitViewControllerPreferredSplitBehavior",
             &["automatic", "tile", "overlay", "displace"],
         ),
-    ] {
+    ];
+    if simulator {
+        options.rotate_left(1);
+    }
+    for (name, key, names) in options {
         attributes.extend(choice(element, name, names)?.map(|value| (key, value)));
     }
     Ok(())

@@ -67,7 +67,7 @@ pub(super) fn button_attributes(
             Value::Empty,
         ));
     }
-    if has_title && configuration.is_none() {
+    if (has_title || (kind == 7 && graph.context.simulator_layout())) && configuration.is_none() {
         let size = title_size(graph.context, element);
         let font = font_object(graph, element.child("fontDescription"), size)?;
         attributes.push(("UIFont", at(font)));
@@ -146,9 +146,25 @@ fn button_configuration(
     // The tint is behind the button whatever the style, and wins over the base colour. Two
     // that are equal are one object, which stays as it is unless the system names it.
     let is_base = tint == base && !matches!(tint, Some((ColourName::System(_), _)));
+    let simulator = graph.context.simulator_layout();
     let colour = match (tint.filter(|_| !is_base), base, &style) {
+        (_, _, Value::Small(3)) if simulator && button.attribute("enabled") == Some("NO") => {
+            Colour {
+                components: Components::Rgb([120.0, 120.0, 128.0].map(|v| v / 255.0)),
+                alpha: 0.12,
+            }
+        }
+        (_, Some((_, base)), Value::Small(3)) if simulator => base,
+        (_, Some((_, base)), Value::Small(2)) if simulator => Colour {
+            alpha: base.alpha * 0.18,
+            ..base
+        },
         (Some((_, tint)), ..) => Colour {
-            alpha: 0.18,
+            alpha: if graph.context.simulator_layout() && matches!(style, Value::Small(3)) {
+                1.0
+            } else {
+                0.18
+            },
             ..tint
         },
         (None, Some((_, base)), _) => base,
@@ -174,6 +190,11 @@ fn button_configuration(
     let colour = match own_clear {
         Some(clear) => clear,
         None if is_plain && tint.is_none() => clear(graph),
+        None if graph.context.simulator_layout()
+            && !matches!(tint, Some((ColourName::Catalogue(_), _))) =>
+        {
+            graph.add("UIColor", colour_attributes(Vec::new(), &colour))
+        }
         None => graph.push("UIColor", colour_attributes(Vec::new(), &colour), false),
     };
     let background = button_background(graph, Some(element), radius, colour)?;
@@ -243,8 +264,10 @@ fn button_configuration(
         for edge in ["top", "leading", "bottom", "trailing"] {
             edges.push(all_digits(number_attribute(insets, edge)?.unwrap_or(0.0)));
         }
-        let insets = graph.string(&format!("{{{}}}", edges.join(", ")));
-        attributes.push(("UIButtonConfigurationContentInset", at(insets)));
+        if !graph.context.toolchain_layout() {
+            let insets = graph.string(&format!("{{{}}}", edges.join(", ")));
+            attributes.push(("UIButtonConfigurationContentInset", at(insets)));
+        }
     }
     attributes.extend([
         (
@@ -275,6 +298,7 @@ pub(super) fn title_size(context: Context, button: &Element) -> f64 {
     let has_configuration = keyed(button, "buttonConfiguration", "configuration").is_some();
     match button.attribute("buttonType") {
         _ if has_configuration => 16.0,
+        Some("close") if context.simulator_layout() => 17.0,
         _ if (context.versioned || context.plug_in.0 != 0)
             && context.plug_in < PlugIn::BUTTON_FONTS =>
         {
@@ -316,61 +340,73 @@ pub(super) fn button_background(
     let stroke = stroke.unwrap_or_else(|| clear(graph));
     let insets = at(graph.string("{0, 0, 0, 0}"));
     let zero = || Value::Small(0);
-    Ok(graph.add(
-        "UIBackgroundConfiguration",
-        vec![
-            ("customView", Value::Nil),
-            ("hasCustomized-customView", Value::Flag),
-            ("cornerRadius", Value::Double(own_radius.unwrap_or(radius))),
-            ("hasCustomized-cornerRadius", truth(own_radius.is_some())),
-            ("maskedCorners", Value::Small(15)),
-            ("hasCustomized-maskedCorners", Value::Flag),
-            ("backgroundColor", at(own_colour.unwrap_or(colour))),
-            ("hasCustomized-backgroundColor", truth(own_colour.is_some())),
-            ("backgroundColorTransformerIdentifier", zero()),
-            (
-                "hasCustomized-backgroundColorTransformerIdentifier",
-                Value::Flag,
-            ),
-            ("visualEffect", Value::Nil),
-            ("hasCustomized-visualEffect", Value::Flag),
-            ("visualEffectGroupName", Value::Nil),
-            ("hasCustomized-visualEffectGroupName", Value::Flag),
-            ("visualEffectblurClippingMode", zero()),
-            ("image", image.map_or(Value::Nil, at)),
-            ("hasCustomized-image", truth(image.is_some())),
-            ("imageContentMode", Value::Small(mode.unwrap_or(0))),
-            ("hasCustomized-imageContentMode", truth(mode.is_some())),
-            ("backgroundInsets", insets),
-            ("hasCustomized-backgroundInsets", Value::Flag),
-            ("edgesAddingLayoutMarginsToBackgroundInsets", zero()),
-            (
-                "hasCustomized-edgesAddingLayoutMarginsToBackgroundInsets",
-                Value::Flag,
-            ),
-            ("strokeColor", at(stroke)),
-            ("hasCustomized-strokeColor", truth(is_button)),
-            ("strokeColorTransformerIdentifier", zero()),
-            (
-                "hasCustomized-strokeColorTransformerIdentifier",
-                Value::Flag,
-            ),
-            (
-                "strokeWidth",
-                Value::Double(numbers("strokeWidth")?.unwrap_or(is_button.into())),
-            ),
-            ("hasCustomized-strokeWidth", truth(is_button)),
-            ("strokeOutset", Value::Double(outset.unwrap_or(0.0))),
-            ("hasCustomized-strokeOutset", truth(outset.is_some())),
-            ("strokeLocation", zero()),
-            // The style of a cell in a plain table.
-            ("defaultStyle", Value::Small((!is_button).into())),
-            (
-                "defaultStyle_v2",
-                Value::Small(if is_button { 0 } else { 11 }),
-            ),
-        ],
-    ))
+    let mut attributes = vec![
+        ("customView", Value::Nil),
+        ("hasCustomized-customView", Value::Flag),
+        ("cornerRadius", Value::Double(own_radius.unwrap_or(radius))),
+        ("hasCustomized-cornerRadius", truth(own_radius.is_some())),
+        ("maskedCorners", Value::Small(15)),
+        ("hasCustomized-maskedCorners", Value::Flag),
+        ("backgroundColor", at(own_colour.unwrap_or(colour))),
+        ("hasCustomized-backgroundColor", truth(own_colour.is_some())),
+        ("backgroundColorTransformerIdentifier", zero()),
+        (
+            "hasCustomized-backgroundColorTransformerIdentifier",
+            Value::Flag,
+        ),
+        ("visualEffect", Value::Nil),
+        ("hasCustomized-visualEffect", Value::Flag),
+        ("visualEffectGroupName", Value::Nil),
+        ("hasCustomized-visualEffectGroupName", Value::Flag),
+        ("visualEffectblurClippingMode", zero()),
+        ("image", image.map_or(Value::Nil, at)),
+        ("hasCustomized-image", truth(image.is_some())),
+        ("imageContentMode", Value::Small(mode.unwrap_or(0))),
+        ("hasCustomized-imageContentMode", truth(mode.is_some())),
+        ("backgroundInsets", insets),
+        ("hasCustomized-backgroundInsets", Value::Flag),
+        ("edgesAddingLayoutMarginsToBackgroundInsets", zero()),
+        (
+            "hasCustomized-edgesAddingLayoutMarginsToBackgroundInsets",
+            Value::Flag,
+        ),
+        ("strokeColor", at(stroke)),
+        ("hasCustomized-strokeColor", truth(is_button)),
+        ("strokeColorTransformerIdentifier", zero()),
+        (
+            "hasCustomized-strokeColorTransformerIdentifier",
+            Value::Flag,
+        ),
+        (
+            "strokeWidth",
+            Value::Double(numbers("strokeWidth")?.unwrap_or(is_button.into())),
+        ),
+        ("hasCustomized-strokeWidth", truth(is_button)),
+        ("strokeOutset", Value::Double(outset.unwrap_or(0.0))),
+        ("hasCustomized-strokeOutset", truth(outset.is_some())),
+        ("strokeLocation", zero()),
+        // The style of a cell in a plain table.
+        ("defaultStyle", Value::Small((!is_button).into())),
+        (
+            "defaultStyle_v2",
+            Value::Small(if is_button { 0 } else { 11 }),
+        ),
+    ];
+    if graph.context.simulator_layout() {
+        // The simulator writes the customization flags after the values,
+        // with the insets before the colors and masked corners last.
+        attributes.sort_by_key(|(key, _)| match *key {
+            "defaultStyle_v2" => 1,
+            "defaultStyle" => 2,
+            "hasCustomized-customView" | "hasCustomized-cornerRadius" => 3,
+            "hasCustomized-backgroundInsets"
+            | "hasCustomized-edgesAddingLayoutMarginsToBackgroundInsets" => 4,
+            "hasCustomized-maskedCorners" => 6,
+            key if key.starts_with("hasCustomized-") => 5,
+            _ => 0,
+        });
+    }
+    Ok(graph.add("UIBackgroundConfiguration", attributes))
 }
 
 /// The title or subtitle of a button configuration, with its font.
@@ -428,11 +464,19 @@ fn button_content(graph: &mut Graph, element: &Element) -> Result<Option<usize>,
             .children_named("state")
             .find(|state| state.is_for(name));
         let mut content = Vec::new();
+        let selected = if number == 0 {
+            menu::selected_title(graph, element)?
+        } else {
+            None
+        };
+        let title = state.map(|s| text_of(s, "title")).transpose()?.flatten();
+        if let Some(selected) = selected {
+            content.push(("UITitle", at(selected)));
+        } else if let Some(title) = title {
+            let title = graph.text(element, &format!("{name}Title"), &title)?;
+            content.push(("UITitle", at(title)));
+        }
         if let Some(state) = state {
-            if let Some(title) = text_of(state, "title")? {
-                let title = graph.text(element, &format!("{name}Title"), &title)?;
-                content.push(("UITitle", at(title)));
-            }
             if let Some(title) = attributed_text(graph, state, "attributedTitle")? {
                 content.push(("UIAttributedTitle", at(title.object(graph)?)));
             }

@@ -64,6 +64,7 @@ pub(super) fn declare(graph: &mut Graph, view: &Element, unnamed: usize) -> Resu
         }
         let object = graph.reserve(match guide.kind {
             Kind::Content => "_UIScrollViewLayoutGuide",
+            Kind::Keyboard if graph.context.simulator_layout() => "UIKeyboardLayoutGuide",
             _ => "UILayoutGuide",
         });
         graph.ids.insert(id_of(guide.element)?.to_string(), object);
@@ -99,7 +100,7 @@ pub(super) fn listed(graph: &mut Graph, kind: Kind, unnamed: usize) -> usize {
         ("UILayoutGuideAllowsNegativeDimensions", Value::Flag),
     ];
     let class = match kind {
-        Kind::Keyboard => {
+        Kind::Keyboard if !graph.context.simulator_layout() => {
             attributes.push(("UIKeyboardLayoutGuideFollowsUndocked", Value::Flag));
             "UIKeyboardLayoutGuide"
         }
@@ -160,16 +161,24 @@ pub(super) fn fill(graph: &mut Graph, guide: &Guide, view: usize) -> Result<(), 
         Kind::SafeArea => Value::Empty,
         _ => Value::Flag,
     };
-    graph.fill(
-        object,
-        vec![
-            ("UILayoutGuideOwningView", at(view)),
-            ("UILayoutGuideIdentifier", at(identifier)),
-            ("UILayoutGuideOwningViewIsLocked", Value::Empty),
-            ("UILayoutGuideShouldBeArchived", is_safe_area.clone()),
-            ("UILayoutGuideAllowsNegativeDimensions", is_safe_area),
-            ("UILayoutGuideSystemConstraints", constraints),
-        ],
-    );
+    let mut attributes = vec![
+        ("UILayoutGuideOwningView", at(view)),
+        ("UILayoutGuideIdentifier", at(identifier)),
+        ("UILayoutGuideOwningViewIsLocked", Value::Empty),
+        ("UILayoutGuideShouldBeArchived", is_safe_area.clone()),
+        ("UILayoutGuideAllowsNegativeDimensions", is_safe_area),
+        ("UILayoutGuideSystemConstraints", constraints),
+    ];
+    if guide.kind == Kind::Keyboard && graph.context.simulator_layout() {
+        attributes.extend([
+            ("UIKeyboardLayoutGuideFollowsUndocked", Value::Flag),
+            ("UIKeyboardLayoutGuideUsesBottomSafeArea", Value::Flag),
+            (
+                "UIKeyboardLayoutGuideKeyboardDismissPadding",
+                Value::Double(0.0),
+            ),
+        ]);
+    }
+    graph.fill(object, attributes);
     Ok(())
 }

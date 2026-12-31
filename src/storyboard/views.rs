@@ -213,14 +213,17 @@ fn declare<'a>(
             .related_outside
             .extend(items.map(|item| (item, constraint)));
     }
-    let text_views = parts(element).into_iter();
-    let text_views =
-        text_views.filter(|part| part.name == "textView" && element.name != "tableView");
+    let children = parts(element);
+    let inherit_tint = element.name != "tableView" || graph.context.simulator_layout();
+    let text_views = children
+        .iter()
+        .copied()
+        .filter(|part| inherit_tint && part.name == "textView");
     let held = text_views.filter_map(|view| Some((view.attribute("id")?, element)));
     scope.text_view_holders.extend(held);
     let cells = table::sections(element).iter().flat_map(table::cells);
     let context = graph.context;
-    let children = parts(element).into_iter().chain(cells);
+    let children = children.into_iter().chain(cells);
     context.try_each(children, |child| declare(graph, child, scope))
 }
 
@@ -305,7 +308,11 @@ pub(super) fn build_view(
     let refresh = refresh.map(|id| graph.ids[id]);
     installed_views.retain(|view| !absent.contains(view) && Some(*view) != refresh);
     let segments = picker::segments(graph, element)?;
-    let drawn_segments = picker::drawn(element, &segments)?;
+    let drawn_segments = if element.name == "segmentedControl" && graph.context.simulator_layout() {
+        picker::segment_views(graph, frame, &segments)
+    } else {
+        picker::drawn(element, &segments)?
+    };
     let (mut attributes, held) = view_attributes(
         graph,
         scope,
@@ -336,7 +343,7 @@ pub(super) fn build_view(
         "collectionViewCell" | "collectionReusableView" => {
             collection::reusable_attributes(graph, element, &mut attributes)?;
         }
-        "scrollView" => scroll::attributes(graph, element, &mut attributes)?,
+        "scrollView" => scroll::attributes(graph, element, &mut attributes, None)?,
         "textView" => input::text_view(graph, scope, element, &mut attributes)?,
         "searchBar" => input::search_bar(graph, element, &mut attributes)?,
         "stackView" => stack::attributes(graph, element, &installed_views, &mut attributes)?,
@@ -440,6 +447,9 @@ pub(super) fn build_view(
     context.try_each(parts, |child| {
         let frame = match element.name.as_str() {
             "tableView" => table::bar_frame(graph.context, element, child)?,
+            "scrollView" if child.name == "refreshControl" && context.simulator_layout() => {
+                (0., 0., frame.2, 60.)
+            }
             _ => graph.context.frame_of(child),
         };
         build_view(graph, scope, child, frame, false)
@@ -471,6 +481,25 @@ pub(super) fn view_attributes(
     let id = id_of(element)?;
     let is = |name: &str, value: &str| element.attribute(name) == Some(value);
 
+    // UIKit sizes these controls when encoding them. Keep the document
+    // frame for runtime attributes and constraint placement.
+    let (width, height) = if graph.context.simulator_layout() {
+        match element.name.as_str() {
+            "switch" => (63.0, 28.0),
+            "stepper" => (94.0, 32.0),
+            "progressView" if is("progressViewStyle", "bar") => (width, 3.0),
+            "progressView" => (width, 4.0),
+            "searchBar"
+                if element.child("scopeButtonTitles").is_some()
+                    || element.attribute("scopeBarBackgroundImage").is_some() =>
+            {
+                (width, 64.0)
+            }
+            _ => (width, height),
+        }
+    } else {
+        (width, height)
+    };
     // A view's bounds are its size; where it sits is its centre.
     let mut attributes = Attributes::new();
     if (width, height) != (0.0, 0.0) {
@@ -511,6 +540,20 @@ pub(super) fn view_attributes(
         attributes.push(("UIOpaque", Value::Empty));
     }
     let is_hidden = match element.name.as_str() {
+        "refreshControl"
+            if graph.context.simulator_layout()
+                && !scope.is_root(element)
+                && element.attribute("key").is_none() =>
+        {
+            true
+        }
+        "pageControl"
+            if graph.context.simulator_layout()
+                && is("hidesForSinglePage", "YES")
+                && number_attribute(element, "numberOfPages")?.unwrap_or_default() <= 1.0 =>
+        {
+            true
+        }
         // This one shows or hides itself when it stops, whatever the document says.
         "activityIndicatorView" if !is("animating", "YES") => is("hidesWhenStopped", "YES"),
         _ => is("hidden", "YES"),
@@ -556,7 +599,7 @@ pub(super) fn view_attributes(
     let mask = if is_placed && !keeps_mask {
         FIXED
     } else {
-        autoresizing(element)
+        autoresizing(element, graph.context.simulator_layout())
     };
     if mask != 0 {
         attributes.push(("UIAutoresizingMask", Value::Small(mask)));
@@ -598,6 +641,10 @@ pub(super) fn view_attributes(
         "segmentedControl" => Some("UISegmentedControlTintColor"),
         _ => Some("UITintColor"),
     };
+    if element.name == "tabBar" && graph.context.simulator_layout() {
+        let selected = colour_of(graph, element, "selectedImageTintColor")?;
+        attributes.extend(selected.map(|colour| ("UITintColor", at(colour))));
+    }
     if let Some(key) = tint_key {
         let tint = tint(graph, scope, element)?;
         attributes.extend(tint.map(|colour| (key, at(colour))));
@@ -615,7 +662,27 @@ pub(super) fn view_attributes(
     let held = constraints(element)
         .map(|element| constraint(graph, element, object))
         .collect::<Result<Vec<_>, _>>()?;
-    let installed = variation::own_constraints(graph, element, &scope.presence)?.installed;
+    let mut installed = variation::own_constraints(graph, element, &scope.presence)?.installed;
+    if graph.context.simulator_layout() {
+        // The simulator installs fixed sizes on the child, while the parent
+        // still lists them in its object and trait tables.
+        let mut moved = BTreeSet::new();
+        for (spec, &index) in constraints(element).zip(&held) {
+            if spec.attribute("secondItem").is_none()
+                && matches!(spec.attribute("firstAttribute"), Some("width" | "height"))
+                && let Some(child) = spec.attribute("firstItem").and_then(|id| graph.ids.get(id))
+                && children.contains(child)
+                && installed.contains(&index)
+            {
+                graph.child_sizes.entry(*child).or_default().push(index);
+                moved.insert(index);
+            }
+        }
+        installed.retain(|c| !moved.contains(c));
+        if let Some(sizes) = graph.child_sizes.remove(&object) {
+            installed.extend(sizes);
+        }
+    }
     let own = [(&*guides.constraints), &installed].concat();
     if !own.is_empty() {
         let array = graph.collection("NSMutableArray", &own);
@@ -651,7 +718,7 @@ pub(super) fn view_attributes(
             "UIViewContentHuggingPriority",
             "HuggingPriority",
             250.0,
-            stock_hugging(element),
+            stock_hugging(element, graph.context.simulator_layout()),
         ),
         (
             "UIViewContentCompressionResistancePriority",
@@ -668,7 +735,7 @@ pub(super) fn view_attributes(
         }
     }
 
-    margins(element, &mut attributes)?;
+    margins(element, &mut attributes, graph.context.simulator_layout())?;
     if let Some(identifier) = text_of(element, "restorationIdentifier")? {
         attributes.push(("UIRestorationIdentifier", at(graph.string(&identifier))));
     }
@@ -734,8 +801,9 @@ pub(super) fn white(graph: &mut Graph) -> usize {
 
 /// How firmly a new object of the class keeps to the size of its content, across and
 /// down. `ibtool` writes only what differs from that.
-fn stock_hugging(element: &Element) -> (f64, f64) {
+fn stock_hugging(element: &Element, simulator: bool) -> (f64, f64) {
     match element.name.as_str() {
+        "colorWell" if simulator => (750.0, 750.0),
         "activityIndicatorView"
         | "navigationBar"
         | "pageControl"

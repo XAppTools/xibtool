@@ -271,8 +271,13 @@ fn group(graph: &mut Graph, element: &Element) -> Result<usize, String> {
         .map(|item| button(graph, item))
         .collect::<Result<Vec<_>, _>>()?;
     let mut attributes = Attributes::new();
-    if !buttons.is_empty() {
-        let array = graph.collection("NSArray", &buttons);
+    if !buttons.is_empty() || graph.context.simulator_layout() {
+        let class = if graph.context.simulator_layout() {
+            "NSMutableArray"
+        } else {
+            "NSArray"
+        };
+        let array = graph.collection(class, &buttons);
         attributes.push(("UIBarButtonItems", at(array)));
     }
     let first = keyed(element, "barButtonItem", "representativeItem");
@@ -412,13 +417,19 @@ pub(super) fn button(graph: &mut Graph, element: &Element) -> Result<usize, Stri
     }
     let tag = number_attribute(element, "tag")?.filter(|tag| *tag != 0.0);
     attributes.extend(tag.map(|tag| ("UITag", number(tag as i64))));
-    if let Some(title) = text_of(element, "title")?.filter(|title| !title.is_empty()) {
+    let selected = menu::selected_title(graph, element)?;
+    let title = text_of(element, "title")?.filter(|title| !title.is_empty());
+    if let Some(selected) = selected {
+        attributes.push(("UITitle", at(selected)));
+    } else if let Some(title) = title {
         attributes.push(("UITitle", at(graph.text(element, "title", &title)?)));
     }
     let width = number_attribute(element, "width")?.filter(|width| *width != 0.0);
     attributes.extend(width.map(|width| ("UIWidth", Value::Number(width as f32))));
     let image = image_of(graph, element, "image")?;
-    attributes.extend(image.map(|image| ("UIImage", at(image))));
+    if selected.is_none() {
+        attributes.extend(image.map(|image| ("UIImage", at(image))));
+    }
     small_images(graph, element, &mut attributes)?;
     let tint = colour_of(graph, element, "tintColor")?;
     attributes.extend(tint.map(|tint| ("UITintColor", at(tint))));
@@ -433,9 +444,13 @@ pub(super) fn button(graph: &mut Graph, element: &Element) -> Result<usize, Stri
     let object = graph.add(class_of(element, "UIBarButtonItem"), attributes);
     graph.ids.insert(id_of(element)?.to_string(), object);
     runtime_attributes(graph, element, object)?;
+    let listed_menu = menu::of(element)
+        .map(id_of)
+        .transpose()?
+        .map(|id| graph.ids[id]);
     graph
         .contents
-        .insert(object, view.into_iter().chain(menu).collect());
+        .insert(object, view.into_iter().chain(listed_menu).collect());
     Ok(object)
 }
 
@@ -462,9 +477,15 @@ pub(super) fn small_images(
         attributes.extend(inset(element, "imageInsets")?.map(|inset| ("UIImageInsets", inset)));
     }
     let image = image_of(graph, element, "landscapeImage")?;
-    attributes.extend(image.map(|image| ("UILandscapeImagePhone", at(image))));
+    let (image_key, inset_key) = if graph.context.simulator_layout() && element.name == "tabBarItem"
+    {
+        ("UIImageLandscape", "UIImageInsetsLandscape")
+    } else {
+        ("UILandscapeImagePhone", "UILandscapeImagePhoneInsets")
+    };
+    attributes.extend(image.map(|image| (image_key, at(image))));
     let sides = sides(element, "landscapeImageInsets")?;
-    attributes.extend(sides.map(|sides| ("UILandscapeImagePhoneInsets", sides)));
+    attributes.extend(sides.map(|sides| (inset_key, sides)));
     Ok(())
 }
 
@@ -539,10 +560,15 @@ pub(super) fn fill_bar(
         return Err("the toolbar of a navigation controller has items".to_string());
     }
     let frame = frame_of(element);
+    let height = match name {
+        "toolbar" if graph.context.simulator_layout() => 44.0,
+        "tabBar" if graph.context.simulator_layout() => 72.0,
+        _ => HEIGHT,
+    };
     let frame = match name {
-        "toolbar" if frame == (0.0, 0.0, 0.0, 0.0) => (0.0, 0.0, 1000.0, HEIGHT),
-        "toolbar" => (frame.0, frame.1, frame.2, HEIGHT),
-        _ => (0.0, frame.1, 0.0, HEIGHT),
+        "toolbar" if frame == (0.0, 0.0, 0.0, 0.0) => (0.0, 0.0, 1000.0, height),
+        "toolbar" => (frame.0, frame.1, frame.2, height),
+        _ => (0.0, frame.1, 0.0, height),
     };
     let guide = super::safe_area(element);
     if let Some(guide) = guide {
@@ -792,9 +818,13 @@ fn appearances(
     let kind = format!("{}Appearance", bar.name);
     let mut built = Vec::new();
     // Other bars than a navigation bar have a standard appearance if they have any other.
+    let simulator = graph.context.simulator_layout();
     let needs_stock = |name: &str| {
         let has = |(_, other): &(_, &str)| keyed(bar, &kind, other).is_some();
-        name == "standardAppearance" && bar.name != "navigationBar" && keys[1..].iter().any(has)
+        name == "standardAppearance"
+            && bar.name != "navigationBar"
+            && !(bar.name == "toolbar" && simulator)
+            && keys[1..].iter().any(has)
     };
     for (key, name) in keys {
         let element = keyed(bar, &kind, name);
@@ -808,8 +838,12 @@ fn appearances(
         }
         if let Some(element) = element {
             let (used, own) = appearance(graph, element)?;
-            attributes.push((key, at(used)));
-            let (listed, _) = appearance(graph, element)?;
+            let listed = if simulator && bar.name == "toolbar" {
+                used
+            } else {
+                attributes.push((key, at(used)));
+                appearance(graph, element)?.0
+            };
             graph.contents.insert(listed, own);
             built.push((*name, listed));
         }
@@ -848,21 +882,36 @@ fn appearance(graph: &mut Graph, element: &Element) -> Result<(usize, Vec<usize>
             ],
         ),
     };
-    let mut attributes = vec![
-        ("Idiom", Value::Small(1)),
-        ("Background.Style", Value::Small(1)),
-    ];
-    let title = |graph: &mut Graph, key, name| -> Result<_, String> {
+    let mut attributes = vec![("Idiom", Value::Small(1))];
+    if graph.context.simulator_layout() {
+        attributes.push(("OverrideUIStyle", Value::Small(0)));
+    }
+    let navigation = graph.context.simulator_layout() && element.name == "navigationBarAppearance";
+    attributes.push((
+        "Background.Style",
+        Value::Small(if navigation { 3 } else { 1 }),
+    ));
+    let title = |graph: &mut Graph, key, subtitle, name| -> Result<Attributes, String> {
         let Some(look) = text_attributes(graph, element, name, true)? else {
-            return Ok(None);
+            return Ok(vec![]);
         };
         let text = graph.string(" ");
-        let look = vec![("NSString", at(text)), ("NSAttributes", at(look))];
-        Ok(Some((key, at(graph.add("NSAttributedString", look)))))
+        let make = |graph: &mut Graph| {
+            at(graph.add(
+                "NSAttributedString",
+                vec![("NSString", at(text)), ("NSAttributes", at(look))],
+            ))
+        };
+        let mut titles = vec![(key, make(graph))];
+        if navigation {
+            titles.push((subtitle, make(graph)));
+        }
+        Ok(titles)
     };
     attributes.extend(title(
         graph,
         "Title.InlineAttributes",
+        "Title.InlineWithSubtitleAttributes",
         "titleTextAttributes",
     )?);
     let offset = title_offset(graph, element)?;
@@ -870,6 +919,7 @@ fn appearance(graph: &mut Graph, element: &Element) -> Result<(usize, Vec<usize>
     attributes.extend(title(
         graph,
         "Title.LargeAttributes",
+        "Title.LargeWithSubtitleAttributes",
         "largeTitleTextAttributes",
     )?);
     let class_of_inner = match button {
@@ -885,7 +935,7 @@ fn appearance(graph: &mut Graph, element: &Element) -> Result<(usize, Vec<usize>
         attributes.push((key, at(object)));
         if is_own {
             own.push(match button {
-                "tabBarItemAppearance" => object,
+                "tabBarItemAppearance" if !graph.context.simulator_layout() => object,
                 _ => graph.add(class_of_inner, style),
             });
         }
@@ -895,7 +945,7 @@ fn appearance(graph: &mut Graph, element: &Element) -> Result<(usize, Vec<usize>
     }
     if element.name == "navigationBarAppearance" {
         let is_own = keyed(element, button, "backButtonAppearance").is_some();
-        let back = match is_own {
+        let back = match is_own && !navigation {
             true => vec![("DefaultStyle", Value::Small(0))],
             false => vec![
                 ("IsBackButton", Value::Empty),
@@ -905,7 +955,7 @@ fn appearance(graph: &mut Graph, element: &Element) -> Result<(usize, Vec<usize>
             ],
         };
         if is_own {
-            own.push(graph.add(class_of_inner, back.clone()));
+            own.push(graph.add(class_of_inner, vec![("DefaultStyle", Value::Small(0))]));
         }
         let back = graph.add(class_of_inner, back);
         attributes.push(("BackButtons", at(back)));

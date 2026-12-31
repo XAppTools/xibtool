@@ -24,7 +24,7 @@ type Size = (f64, f64);
 /// than Interface Builder did keeps its `<frame>`, which is refused.
 pub(super) fn place_insets(element: &mut Element, outer: Option<Size>) {
     let is_inset = |child: &&mut Element| child.name == "frame" && child.is_for("frameInset");
-    let mask = autoresizing(element);
+    let mask = autoresizing(element, false);
     if let (Some(inset), Some(outer)) = (element.children.iter_mut().find(is_inset), outer) {
         let horizontal = ["minX", "width", "maxX"].map(|name| side(inset, name));
         let vertical = ["minY", "height", "maxY"].map(|name| side(inset, name));
@@ -271,7 +271,7 @@ impl Frames {
                 continue;
             }
             let (x, y, width, height) = self.filled_frame_of(part);
-            let mask = autoresizing(part);
+            let mask = autoresizing(part, false);
             let horizontal = resized(mask & 7, (x, width), old.0, new.0);
             let vertical = resized(mask >> 3, (y, height), old.1, new.1);
 

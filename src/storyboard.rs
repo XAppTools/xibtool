@@ -17,6 +17,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
+pub type Translations = BTreeMap<String, BTreeMap<String, String>>;
+
 use crate::colour::{self, Colour, Components, Place};
 use crate::nib::{Attribute, ClassEntry, Nib, Object, Value};
 use crate::xml::{Element, escape};
@@ -49,6 +51,7 @@ mod graph;
 mod guides;
 mod holders;
 mod images;
+mod index;
 mod input;
 mod labels;
 mod launch;
@@ -118,9 +121,40 @@ pub struct CompiledStoryboard {
     pub files: Vec<CompiledFile>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum CompilerMode {
+    Toolchain,
+    Simulator,
+}
+
+/// The default for versioned Xcode 26 inputs depends on the final object graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Encoding {
+    Legacy,
+    Hybrid,
+    Toolchain,
+    Simulator,
+}
+
+impl Options<'_> {
+    fn encoding(&self, document: &Element) -> Encoding {
+        match self.mode {
+            Some(CompilerMode::Toolchain) => Encoding::Toolchain,
+            Some(CompilerMode::Simulator) => Encoding::Simulator,
+            None if document.attribute("toolsVersion").is_none() => Encoding::Legacy,
+            None => match layout::major_version(self.minimum_os) {
+                Some(26) => Encoding::Hybrid,
+                Some(..=25) => Encoding::Legacy,
+                _ => Encoding::Toolchain,
+            },
+        }
+    }
+}
+
 /// What every nib of a document depends on.
 #[derive(Debug, Clone, Copy)]
 struct Context<'a> {
+    encoding: Encoding,
     /// The storyboard, which can have a tint for all of its scenes.
     document: Option<&'a Element>,
     /// The document's `<resources>`, which describe the colours of the asset catalogue and the images.
@@ -131,7 +165,8 @@ struct Context<'a> {
     scenes: &'a [Scene<'a>],
     /// Whether the texts can have translations: the document is in `Base.lproj`.
     is_base: bool,
-    strings: Option<&'a RefCell<BTreeMap<String, String>>>,
+    imported: Option<&'a BTreeMap<String, String>>,
+    strings: Option<&'a RefCell<Translations>>,
     /// The oldest system the app runs on. `None` is the newest one.
     minimum_os: Option<&'a str>,
     /// The version of the Interface Builder plug-in that wrote the document.
@@ -189,6 +224,7 @@ impl PlugIn {
 /// How a document is compiled, apart from what it says itself.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Options<'a> {
+    pub mode: Option<CompilerMode>,
     /// The Swift module of the target the document belongs to. A custom class that
     /// inherits its module from the target is looked up there; without one, it is looked
     /// up in the module the document names.
@@ -196,12 +232,37 @@ pub struct Options<'a> {
     /// Whether the document [`is_base`]. The program looks up each text of one that is,
     /// in the `.strings` file with the name of the document.
     pub is_base: bool,
-    pub strings: Option<&'a RefCell<BTreeMap<String, String>>>,
+    pub imported: Option<&'a BTreeMap<String, String>>,
+    pub strings: Option<&'a RefCell<Translations>>,
     /// The deployment target of the app, such as `16.4`. `None` is the newest system.
     pub minimum_os: Option<&'a str>,
 }
 
 impl<'a> Context<'a> {
+    fn toolchain_layout(&self) -> bool {
+        self.encoding == Encoding::Toolchain
+    }
+
+    fn simulator_layout(&self) -> bool {
+        matches!(self.encoding, Encoding::Simulator | Encoding::Hybrid)
+    }
+
+    fn translated<'t>(
+        &self,
+        owner: &Element,
+        property: &str,
+        text: &'t str,
+    ) -> Result<&'t str, String>
+    where
+        'a: 't,
+    {
+        let Some(imported) = self.imported.filter(|_| !text.is_empty()) else {
+            return Ok(text);
+        };
+        let key = format!("{}.{property}", id_of(owner)?);
+        Ok(imported.get(&key).map(String::as_str).unwrap_or(text))
+    }
+
     /// Whether the document is a xib, which has no scenes.
     fn is_xib(&self) -> bool {
         self.scenes.is_empty()
@@ -258,6 +319,9 @@ impl<'a> Context<'a> {
 
     /// Where a view is in the nib.
     fn frame_of(&self, element: &Element) -> Frame {
+        if self.simulator_layout() && picker::has_wheels(element) && picker::is_timer(element) {
+            return self.frames.document_frame_of(element);
+        }
         self.frames.frame_of(element)
     }
 
@@ -324,7 +388,9 @@ fn compile_with(
         false => SizeClasses::default(),
     };
     let mut document = document.clone();
-    if let Some(scenes) = document.children.iter_mut().find(|c| c.name == "scenes") {
+    if document.attribute("toolsVersion").is_none()
+        && let Some(scenes) = document.children.iter_mut().find(|c| c.name == "scenes")
+    {
         for controller in scenes
             .children
             .iter_mut()
@@ -361,6 +427,10 @@ fn compile_with(
     text::settle(&mut document);
     connections::remove_lost(&mut document);
     previewing::settle(&mut document)?;
+    let encoding = options.encoding(&document);
+    if encoding != Encoding::Legacy && document.attribute("toolsVersion").is_some() {
+        variation::normalize_attributes(&mut document, &mut |_, _| {});
+    }
     holders::settle(&mut document)?;
     variation::settle(&mut document, size_classes);
     background::remove_left_out(&mut document);
@@ -380,6 +450,8 @@ fn compile_with(
         module: options.module,
         scenes: &[],
         is_base: options.is_base,
+        encoding,
+        imported: options.imported,
         strings: options.strings,
         minimum_os: options.minimum_os,
         plug_in: PlugIn::of(&document),
@@ -854,7 +926,11 @@ fn compile_storyboard(document: &Element, context: Context) -> Result<CompiledSt
         scenes: &scenes,
         ..context
     };
-    let Reachable { listed, loaded } = reachable(context)?;
+    let Reachable {
+        listed,
+        loaded,
+        order,
+    } = reachable(context)?;
 
     let mut files = Vec::new();
     context.try_each(&scenes, |scene| {
@@ -882,8 +958,8 @@ fn compile_storyboard(document: &Element, context: Context) -> Result<CompiledSt
         Ok(())
     })?;
 
-    let listed: Vec<&Scene> = scenes
-        .iter()
+    let listed: Vec<&Scene> = order
+        .into_iter()
         .filter(|scene| listed.contains(scene.id))
         .collect();
     let others = scenes.iter().filter(|scene| loaded.contains(scene.id));
@@ -891,7 +967,7 @@ fn compile_storyboard(document: &Element, context: Context) -> Result<CompiledSt
     let others: Vec<&Scene> = others.collect();
     files.push(CompiledFile {
         name: "Info.plist".to_string(),
-        bytes: catalogue_plist(&listed, &others)?,
+        bytes: index::encode(&listed, &others)?,
     });
     Ok(CompiledStoryboard { files })
 }
@@ -914,15 +990,24 @@ pub fn target_warning(minimum_os: Option<&str>) -> Option<String> {
 
 /// What a document says that its compiled form does not hold, one line for each object.
 /// The screen still works without it. A scene that nothing leads to says nothing.
-pub fn warnings(document: &Element, is_base: bool) -> Vec<String> {
+pub fn warnings(document: &Element, options: Options) -> Vec<String> {
     let mut document = without_unused_scenes(document);
     text::settle(&mut document);
     if document.child("scenes").is_some() {
         table::settle(&mut document, false);
     }
     let mut warnings = Vec::new();
+    if options.encoding(&document) != Encoding::Legacy
+        && document.attribute("toolsVersion").is_some()
+    {
+        variation::normalize_attributes(&mut document, &mut |id, key| {
+            warnings.push(format!(
+                "Interface Builder omits the {key} variation of {id}"
+            ));
+        });
+    }
     let document = &document;
-    if is_base {
+    if options.is_base {
         text::lost_in_base(document, &mut warnings);
     }
     let source = text::Source {
@@ -981,6 +1066,8 @@ fn without_unused_scenes(document: &Element) -> Element {
         module: None,
         scenes: &scenes,
         is_base: false,
+        encoding: Encoding::Legacy,
+        imported: None,
         strings: None,
         minimum_os: None,
         plug_in: PlugIn::default(),
@@ -1010,21 +1097,28 @@ struct Reachable<'a> {
     listed: BTreeSet<&'a str>,
     /// Those, and the ones another scene's nib holds.
     loaded: BTreeSet<&'a str>,
+    /// Index entries follow the first visit through segues, including those
+    /// in embedded controllers. Files are still emitted in document order.
+    order: Vec<&'a Scene<'a>>,
 }
 
 fn reachable(context: Context<'_>) -> Result<Reachable<'_>, String> {
     let entry_points = context.scenes.iter().filter(|scene| scene.is_entry_point());
     let mut listed: BTreeSet<&str> = entry_points.map(|scene| scene.id).collect();
     let mut loaded = BTreeSet::new();
+    let mut order = Vec::new();
     let mut pending: Vec<&Scene> = context
         .scenes
         .iter()
+        .rev()
         .filter(|scene| scene.is_entry_point())
         .collect();
     while let Some(scene) = pending.pop() {
         if !loaded.insert(scene.id) {
             continue;
         }
+        order.push(scene);
+        let start = pending.len();
         pending.extend(scene.held(context)?.iter().map(|held| held.scene));
         for segue in scene.segues() {
             if segue.attribute("kind") != Some("unwind") {
@@ -1033,8 +1127,13 @@ fn reachable(context: Context<'_>) -> Result<Reachable<'_>, String> {
                 pending.push(destination);
             }
         }
+        pending[start..].reverse();
     }
-    Ok(Reachable { listed, loaded })
+    Ok(Reachable {
+        listed,
+        loaded,
+        order,
+    })
 }
 
 /// Refuse a scene that uses something this does not compile.
@@ -1129,49 +1228,6 @@ fn refuse_others(element: &Element, known: &[&str], keys: &[&str]) -> Result<(),
         }
         None => Ok(()),
     }
-}
-
-/// The `Info.plist` that names the storyboard's entry point, and the nib of every
-/// scene a program or a segue can ask for. `others` stand for scenes of other storyboards.
-fn catalogue_plist(scenes: &[&Scene], others: &[&Scene]) -> Result<Vec<u8>, String> {
-    let mut info = plist::Dictionary::new();
-    let mut names = plist::Dictionary::new();
-    for scene in scenes {
-        if scene.is_initial {
-            info.insert(
-                "UIStoryboardDesignatedEntryPointIdentifier".into(),
-                scene.name.clone().into(),
-            );
-        }
-        names.insert(scene.name.clone(), scene.name.clone().into());
-    }
-    info.insert("UIStoryboardVersion".into(), 1i64.into());
-    if !others.is_empty() {
-        let mut refs = plist::Dictionary::new();
-        for scene in others {
-            let mut reference = plist::Dictionary::new();
-            for (key, attr) in [
-                ("UIReferencedBundleIdentifier", "bundleIdentifier"),
-                ("UIReferencedControllerIdentifier", "referencedIdentifier"),
-                ("UIReferencedStoryboardName", "storyboardName"),
-            ] {
-                if let Some(value) = scene.controller.attribute(attr) {
-                    reference.insert(key.into(), value.into());
-                }
-            }
-            refs.insert(scene.name.clone(), reference.into());
-        }
-        info.insert(
-            "UIViewControllerIdentifiersToExternalStoryboardReferences".into(),
-            refs.into(),
-        );
-    }
-    info.insert("UIViewControllerIdentifiersToNibNames".into(), names.into());
-    let mut data = Vec::new();
-    plist::Value::Dictionary(info)
-        .to_writer_binary(&mut data)
-        .map_err(|e| e.to_string())?;
-    Ok(data)
 }
 
 /// A rectangle as the nib holds it: a `07` marker and four doubles.
@@ -1986,7 +2042,7 @@ const FIXED: u8 = 4 | 32;
 
 /// A view's autoresizing mask. One that says nothing keeps its place from the top
 /// left, which is what Interface Builder draws.
-fn autoresizing(element: &Element) -> u8 {
+fn autoresizing(element: &Element, simulator: bool) -> u8 {
     match (element.name.as_str(), element.attribute("key")) {
         ("tabBar", Some("tabBar")) => return 2 | 8,
         ("navigationBar", Some("navigationBar")) => return 2,
@@ -2009,7 +2065,7 @@ fn autoresizing(element: &Element) -> u8 {
     .map(|(_, bit)| bit)
     .sum();
     match (element.name.as_str(), mask) {
-        ("toolbar", 0) => 2 | 8,
+        ("toolbar", 0) if !simulator || element.is_for("toolbar") => 2 | 8,
         (_, mask) => mask,
     }
 }
@@ -2025,7 +2081,11 @@ fn control_attributes(
         ("selected", "YES", "UISelected"),
         ("enabled", "NO", "UIDisabled"),
     ] {
-        if element.attribute(name) == Some(value) {
+        if element.attribute(name) == Some(value)
+            && !(name == "highlighted"
+                && graph.context.simulator_layout()
+                && element.attribute("enabled") == Some("NO"))
+        {
             attributes.push((key, Value::Empty));
         }
     }
@@ -2043,8 +2103,9 @@ fn control_attributes(
         "contentHorizontalAlignment",
         &["center", "left", "right", "fill", "leading", "trailing"],
     )?;
-    // In the middle, the date goes to the right.
-    let horizontal = horizontal.or(picker::is_compact(element).then_some(Value::Small(5)));
+    // Only the toolchain encoder gives compact pickers a trailing default.
+    let trailing = picker::is_compact(element) && !graph.context.simulator_layout();
+    let horizontal = horizontal.or(trailing.then_some(Value::Small(5)));
     attributes.extend(horizontal.map(|alignment| ("UIContentHorizontalAlignment", alignment)));
     let is = |name: &str| element.attribute(name) == Some("YES");
     let has_pointer = match element.name.as_str() {
@@ -2054,10 +2115,17 @@ fn control_attributes(
     if has_pointer {
         attributes.push(("UIPointerInteractionEnabled", Value::Empty));
     }
-    if is("showsMenuAsPrimaryAction") {
+    if graph.context.simulator_layout() && menu::of(element).is_some() {
+        attributes.push(("UIContextMenuIsEnabled", Value::Empty));
+    }
+    if is("showsMenuAsPrimaryAction")
+        && !(graph.context.simulator_layout() && element.name == "switch")
+    {
         attributes.push(("UIContextMenuIsPrimary", Value::Empty));
     }
-    if let Some(tip) = text_of(element, "toolTip")? {
+    if let Some(tip) = text_of(element, "toolTip")?
+        && !graph.context.simulator_layout()
+    {
         attributes.push(("UIToolTip", at(graph.string(&tip))));
     }
     Ok(())
@@ -2223,8 +2291,17 @@ fn has_margins(element: &Element) -> bool {
 }
 
 /// The space a view keeps around what it holds.
-fn margins(element: &Element, attributes: &mut Attributes) -> Result<(), String> {
-    if let Some(margins) = Margins::of(element)? {
+fn margins(element: &Element, attributes: &mut Attributes, simulator: bool) -> Result<(), String> {
+    if let Some(mut margins) = Margins::of(element)? {
+        if simulator && list_content::of(element).is_some() {
+            margins.left += table::indentation(element)?;
+        }
+        if simulator
+            && directional_margins(element).is_some()
+            && element.attribute("semanticContentAttribute") == Some("forceRightToLeft")
+        {
+            std::mem::swap(&mut margins.left, &mut margins.right);
+        }
         let margins = rect(margins.top, margins.left, margins.bottom, margins.right);
         attributes.push(("UIViewLayoutMargins", margins));
     }

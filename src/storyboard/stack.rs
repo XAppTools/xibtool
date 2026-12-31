@@ -48,9 +48,10 @@ pub(super) fn choices(name: &str) -> &'static [&'static str] {
 }
 
 /// The space between the views, if the document says it.
-pub(super) fn spacing(element: &Element) -> Result<Option<f64>, String> {
+pub(super) fn spacing(element: &Element, toolchain: bool) -> Result<Option<f64>, String> {
     match element.attribute("spacingType") {
         // The space of the system, which UIKit finds by this number.
+        Some("standard") if toolchain => Ok(Some(0.0)),
         Some("standard") => Ok(Some(f64::from(f32::MIN_POSITIVE))),
         _ => number_attribute(element, "spacing"),
     }
@@ -73,7 +74,7 @@ pub(super) fn attributes(
     let axis = choice(element, "axis", choices("axis"))?;
     let distribution = choice(element, "distribution", choices("distribution"))?;
     let alignment = choice(element, "alignment", choices("alignment"))?;
-    let spacing = spacing(element)?.unwrap_or(0.0);
+    let spacing = spacing(element, graph.context.toolchain_layout())?.unwrap_or(0.0);
     let is_to_baseline = element.attribute("baselineRelativeArrangement") == Some("YES");
     attributes.extend([
         ("UIStackViewAxis", axis.unwrap_or(first.clone())),

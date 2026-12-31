@@ -5,6 +5,66 @@ struct Record<'a> {
     class: &'a str,
     fields: Vec<(&'a str, u8, &'a [u8])>,
 }
+
+#[test]
+fn appkit_storyboard_generates_modern_scene_archives() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = temp.path().join("Main.storyboardc");
+    let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
+        .args([
+            "--platform",
+            "macosx",
+            "--minimum-deployment-target",
+            "13.0",
+            "--compile",
+        ])
+        .arg(&output)
+        .arg("tests/fixtures/AppKitStoryboard.storyboard")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let index = plist::Value::from_file(output.join("Info.plist")).unwrap();
+    let index = index.as_dictionary().unwrap();
+    let name = "NSWindowController-Win-Ct-a01";
+    assert_eq!(
+        index["NSStoryboardDesignatedEntryPointIdentifier"].as_string(),
+        Some(name)
+    );
+    assert_eq!(index["NSStoryboardMainMenu"].as_string(), Some("MainMenu"));
+    let uuids = index["NSViewControllerIdentifiersToUUIDs"]
+        .as_dictionary()
+        .unwrap();
+    let uuid = uuids[name].as_string().unwrap();
+    let window = fs::read(output.join(format!("{name}.nib"))).unwrap();
+    let window_graph = read(&window);
+    let controller = window_graph
+        .iter()
+        .find(|r| r.class == "NSWindowController")
+        .unwrap();
+    assert_eq!(
+        window_graph[controller.link("uniqueIdentifierForStoryboardCompilation")].get("NS.bytes"),
+        Some(uuid.as_bytes())
+    );
+    assert_eq!(
+        window_graph[controller.link("IBWindowTemplate")].class,
+        "NSWindowTemplate"
+    );
+    let view_controller = &window_graph[controller.link("IBWindowTemplateContentViewController")];
+    let view_name = window_graph[view_controller.link("NSNibName")]
+        .get("NS.bytes")
+        .unwrap();
+    assert_eq!(view_name, b"Viw-Ct-a01-view-Viw-Ob-a01");
+    let view = fs::read(output.join("Viw-Ct-a01-view-Viw-Ob-a01.nib")).unwrap();
+    let view_graph = read(&view);
+    assert!(view_graph.iter().any(|r| r.class == "NSView"));
+    let menu = fs::read(output.join("MainMenu.nib")).unwrap();
+    let menu_graph = read(&menu);
+    assert!(menu_graph.iter().any(|r| r.class == "NSMenu"));
+}
 impl<'a> Record<'a> {
     fn get(&self, key: &str) -> Option<&'a [u8]> {
         self.fields.iter().find(|f| f.0 == key).map(|f| f.2)
@@ -91,7 +151,11 @@ fn read(bytes: &[u8]) -> Vec<Record<'_>> {
 }
 
 fn compile(src: &Path, out: &Path) {
-    let result = Command::new(env!("CARGO_BIN_EXE_xapp-ibtool"))
+    compile_for(src, out, "17.0")
+}
+
+fn compile_for(src: &Path, out: &Path, target: &str) {
+    let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
         .env("PATH", "")
         .args([
             "--module",
@@ -99,7 +163,7 @@ fn compile(src: &Path, out: &Path) {
             "--target-device",
             "iphone",
             "--minimum-deployment-target",
-            "17.0",
+            target,
             "--compile",
         ])
         .arg(out)
@@ -325,30 +389,16 @@ fn menu_identifiers_and_font_sized_symbols() {
 #[test]
 fn adaptive_values_and_symbol_references() {
     let temp = tempfile::tempdir().unwrap();
-    let src = temp.path().join("Adaptive.xib");
-    let dest = temp.path().join("Adaptive.nib");
-    let xml = include_str!("fixtures/Panel.xib").replace("</view>", r#"
-        <subviews>
-          <label id="title" text="Demo">
-            <rect key="frame" x="0" y="0" width="100" height="40"/>
-            <variation key="widthClass=compact" numberOfLines="3" alpha="0.5" clipsSubviews="YES"/>
-          </label>
-          <imageView id="art" image="Day">
-            <rect key="frame" x="0" y="40" width="30" height="30"/>
-            <variation key="userInterfaceStyle=dark" highlighted="YES">
-              <imageReference key="highlightedImage" image="moon" catalog="system"/>
-            </variation>
-          </imageView>
-        </subviews>
-        <constraints>
-          <constraint firstItem="title" firstAttribute="width" constant="100" priority="750" id="width">
-            <variation key="widthClass=compact" priority="500" constant="80"/>
-          </constraint>
-        </constraints>
-      </view>"#);
-    fs::write(&src, xml).unwrap();
-    compile(&src, &dest);
-    let bytes = fs::read(&dest).unwrap();
+    let src = Path::new("tests/fixtures/Adaptive.xib");
+    for target in ["17.0", "26.0", "27.0"] {
+        let output = temp.path().join(format!("Adaptive-{target}.nib"));
+        compile_for(src, &output, target);
+        check_adaptive(&output);
+    }
+}
+
+fn check_adaptive(dest: &Path) {
+    let bytes = fs::read(dest).unwrap();
     let objects = read(&bytes);
     let values = |path: &str| {
         let storage = objects
@@ -372,6 +422,12 @@ fn adaptive_values_and_symbol_references() {
     // Equal NSNumbers share the first representation in the archive.
     for (path, expected) in [
         ("alpha", [0.5_f64, 1.]),
+        ("contentMode", [1., 0.]),
+        ("textAlignment", [2., 4.]),
+        ("userInteractionEnabled", [0., 1.]),
+        ("autoresizesSubviews", [0., 1.]),
+        ("multipleTouchEnabled", [1., 0.]),
+        ("clearsContextBeforeDrawing", [0., 1.]),
         ("priority", [500., 750.]),
         ("numberOfLines", [3., 1.]),
         ("clipsToBounds", [1., 0.]),
@@ -386,6 +442,17 @@ fn adaptive_values_and_symbol_references() {
             }
         });
         assert_eq!(actual, expected);
+    }
+    let margins = &objects[values("directionalLayoutMargins")[0].link("UIValue")];
+    assert_eq!(margins.class, "NSValue");
+    for (edge, value) in [
+        ("top", 1.),
+        ("leading", 2.),
+        ("bottom", 3.),
+        ("trailing", 4.),
+    ] {
+        let field = margins.get(&format!("NS.dirEdgeVal.{edge}")).unwrap();
+        assert_eq!(f64::from_le_bytes(field.try_into().unwrap()), value);
     }
     let image = &objects[values("highlightedImage")[0].link("UIValue")];
     assert_eq!(
@@ -450,5 +517,253 @@ fn detached_panel_trait_candidates() {
         let mut members = [set.link("NS.object.0"), set.link("NS.object.1")];
         members.sort();
         assert_eq!(members, [edge.min(lower), edge.max(lower)]);
+    }
+}
+
+#[test]
+fn versioned_controls_and_menu_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Controls.xib");
+    let xml=include_str!("fixtures/Panel.xib")
+        .replacen("<document ",r#"<document toolsVersion="22505" colorMatched="YES" "#,1)
+        .replace("</view>",r#"<subviews>
+        <switch id="toggle" preferredStyle="checkbox">
+          <rect key="frame" x="10" y="12" width="51" height="31"/>
+          <color key="tintColor" white="0.5" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </switch>
+        <stepper id="step"><rect key="frame" x="10" y="45" width="140" height="32"/></stepper>
+        <textField id="field" text="Demo"><rect key="frame" x="10" y="80" width="100" height="30"/></textField>
+        <button id="options" buttonType="system" showsMenuAsPrimaryAction="YES" changesSelectionAsPrimaryAction="YES">
+          <state key="normal" title="Order"/>
+          <menu key="menu" id="sort" title="Sorting"><children>
+            <command id="byName" title="Name" menuElementState="on">
+              <menuElementAttributes key="attributes" destructive="YES"/>
+              <connections><action selector="choose:" destination="-1" id="choose"/></connections>
+            </command>
+          </children></menu>
+        </button>
+        </subviews></view>"#);
+    fs::write(&src, xml).unwrap();
+    for (target, simulator) in [("26.0", true), ("27.0", false)] {
+        let out = dir.path().join(format!("{target}.nib"));
+        compile_for(&src, &out, target);
+        let bytes = fs::read(out).unwrap();
+        let objects = read(&bytes);
+        let find = |name: &str| objects.iter().find(|r| r.class == name).unwrap();
+        let bounds = |name: &str| {
+            let rect = find(name).get("UIBounds").unwrap();
+            let at = |i| f64::from_le_bytes(rect[i..i + 8].try_into().unwrap());
+            (at(17), at(25))
+        };
+        assert_eq!(
+            bounds("UISwitch"),
+            if simulator {
+                (63.0, 28.0)
+            } else {
+                (51.0, 31.0)
+            }
+        );
+        assert_eq!(
+            bounds("UIStepper"),
+            if simulator {
+                (94.0, 32.0)
+            } else {
+                (140.0, 32.0)
+            }
+        );
+        assert_eq!(
+            find("UISwitch").get("UISwitchStyle").unwrap(),
+            if simulator { [2] } else { [1] }
+        );
+        assert_eq!(
+            objects[find("UISwitch").link("UISwitchTintColor")].class,
+            "UIColor"
+        );
+        assert_eq!(
+            objects[find("UITextField").link("UIText")].class,
+            if simulator {
+                "NSMutableString"
+            } else {
+                "NSString"
+            }
+        );
+        let menu = &objects[find("UIButton").link("UIButtonMenu")];
+        let children = &objects[menu.link("children")];
+        let command = children.link("UINibEncoderEmptyKey");
+        let source = find("UIRuntimeEventConnection").link("UISource");
+        assert_eq!(objects[source].class, "UICommand");
+        assert_eq!(source != command, simulator);
+        assert_eq!(
+            objects[source].link("title"),
+            objects[command].link("title")
+        );
+        assert_eq!(
+            children.class,
+            if simulator {
+                "NSArray"
+            } else {
+                "NSMutableArray"
+            }
+        );
+        let title = objects[find("UIButtonContent").link("UITitle")]
+            .get("NS.bytes")
+            .unwrap();
+        assert_eq!(
+            title,
+            if simulator {
+                b"Name".as_slice()
+            } else {
+                b"Order".as_slice()
+            }
+        );
+    }
+}
+
+#[test]
+fn text_view_content_size_and_keyboard_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Text.xib");
+    let xml = include_str!("fixtures/Panel.xib")
+        .replacen("<document ", r#"<document toolsVersion="22505" colorMatched="YES" "#, 1)
+        .replace("</view>", r#"<subviews>
+        <textView id="lines"><rect key="frame" x="0" y="0" width="200" height="80"/>
+          <string key="text">One&#10;Two</string>
+          <fontDescription key="fontDescription" type="system" pointSize="17"/>
+        </textView>
+        <textView id="fixed" scrollEnabled="NO"><rect key="frame" x="0" y="80" width="180" height="40"/>
+          <string key="text">Demo</string>
+          <fontDescription key="fontDescription" type="system" pointSize="14"/>
+        </textView>
+        <textView id="styled" usesAttributedText="YES"><rect key="frame" x="0" y="0" width="160" height="80"/>
+          <attributedString key="attributedText">
+            <fragment content="Small"><attributes>
+              <font key="NSFont" size="14" metaFont="system"/>
+              <color key="NSColor" name="First"/>
+              <paragraphStyle key="NSParagraphStyle" alignment="center"/>
+            </attributes></fragment>
+            <fragment content="Big"><attributes>
+              <font key="NSFont" size="20" metaFont="systemBold"/>
+              <color key="NSColor" name="Second"/>
+            </attributes></fragment>
+          </attributedString>
+        </textView></subviews></view>"#)
+        .replace("</document>",r#"<resources>
+          <namedColor name="First"><color colorSpace="custom" customColorSpace="sRGB" red="0.5" green="0.25" blue="1" alpha="1"/></namedColor>
+          <namedColor name="Second"><color colorSpace="custom" customColorSpace="sRGB" red="0.75" green="0.25" blue="1" alpha="1"/></namedColor>
+        </resources></document>"#);
+    fs::write(&src, xml).unwrap();
+    for target in ["26.0", "27.0"] {
+        let out = dir.path().join(format!("{target}.nib"));
+        compile_for(&src, &out, target);
+        let bytes = fs::read(out).unwrap();
+        let objects = read(&bytes);
+        let views: Vec<_> = objects.iter().filter(|o| o.class == "UITextView").collect();
+        assert_eq!(views.len(), 3);
+        let reds: Vec<_> = objects
+            .iter()
+            .filter(|o| o.get("UIDynamicCatalogName").is_some())
+            .map(|o| f32::from_le_bytes(o.get("UIRed").unwrap().try_into().unwrap()))
+            .collect();
+        assert_eq!(reds, [0.5, 0.75]);
+        for (view, expected) in views.iter().zip([(200., 57.), (180., 40.), (160., 40.)]) {
+            let position = |name: &str| view.fields.iter().position(|f| f.0 == name).unwrap();
+            assert_eq!(
+                position("UITextAllowsNumberPadPopover") < position("UITextHighlightAttributes"),
+                target == "26.0"
+            );
+            if target == "26.0" {
+                let size = view.get("UIContentSize").unwrap();
+                let at = |i| f64::from_le_bytes(size[i..i + 8].try_into().unwrap());
+                assert_eq!((at(1), at(9)), expected);
+            } else {
+                assert!(view.get("UIContentSize").is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn segmented_control_preserves_encoder_specific_draw_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("Choice.xib");
+    fs::write(&input,r#"<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch">
+ <objects><placeholder placeholderIdentifier="IBFilesOwner" id="-1"/>
+ <segmentedControl selectedSegmentIndex="0" id="choice"><rect key="frame" x="0" y="0" width="200" height="32"/><segments><segment title="One"/><segment title="Two"/></segments></segmentedControl></objects></document>"#).unwrap();
+    for target in ["26.0", "27.0"] {
+        let out = tmp.path().join(format!("{target}.nib"));
+        compile_for(&input, &out, target);
+        let bytes = fs::read(out).unwrap();
+        let objects = read(&bytes);
+        let control = objects
+            .iter()
+            .find(|r| r.class == "UISegmentedControl")
+            .unwrap();
+        let members = |r: &Record| {
+            r.fields
+                .iter()
+                .filter(|(k, _, _)| *k == "UINibEncoderEmptyKey")
+                .map(|(_, _, b)| u32::from_le_bytes((*b).try_into().unwrap()) as usize)
+                .collect::<Vec<_>>()
+        };
+        let mut drawn = members(&objects[control.link("UISubviews")]);
+        if target == "26.0" {
+            assert_eq!(objects[drawn[0]].class, "UIView");
+            let outer = &objects[drawn[1]];
+            assert_eq!(outer.get("UITag").unwrap(), (-2031i64).to_le_bytes());
+            let inner = &objects[members(&objects[outer.link("UISubviews")])[0]];
+            assert_eq!(inner.get("UITag").unwrap(), (-2032i64).to_le_bytes());
+            drawn = members(&objects[inner.link("UISubviews")]);
+        }
+        let logical = members(&objects[control.link("UISegments")]);
+        assert_eq!(logical.len(), 2);
+        if target == "26.0" {
+            assert_eq!(drawn, logical);
+        } else {
+            assert_eq!(drawn, [logical[1], logical[0]]);
+        }
+    }
+}
+
+#[test]
+fn list_configuration_preserves_encoder_specific_defaults() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("List.xib");
+    fs::write(&input,r#"<document toolsVersion="22505" type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" targetRuntime="iOS.CocoaTouch"><objects>
+<placeholder placeholderIdentifier="IBFilesOwner" id="-1"/>
+<placeholder placeholderIdentifier="IBFirstResponder" id="-2" customClass="UIResponder"/>
+<tableViewCell id="cell"><rect key="frame" width="320" height="44"/>
+<tableViewCellContentView key="contentView" id="content" tableViewCell="cell"><rect key="frame" width="320" height="44"/></tableViewCellContentView>
+<listContentConfiguration key="contentConfiguration" style="valueCell" text="Item" secondaryText="Price"/>
+</tableViewCell></objects></document>"#).unwrap();
+    for (target, margins) in [("26.0", "{15, 16, 15, 8}"), ("27.0", "{11, 16, 11, 8}")] {
+        let out = tmp.path().join(format!("{target}.nib"));
+        compile_for(&input, &out, target);
+        let bytes = fs::read(out).unwrap();
+        let objects = read(&bytes);
+        let config = objects
+            .iter()
+            .find(|r| r.class == "UIListContentConfiguration")
+            .unwrap();
+        assert_eq!(
+            objects[config.link("directionalLayoutMargins")].get("NS.bytes"),
+            Some(margins.as_bytes())
+        );
+        let keys = config.fields.iter().map(|f| f.0).collect::<Vec<_>>();
+        let position = |name| keys.iter().position(|k| *k == name).unwrap();
+        assert_eq!(
+            position("defaultStyle_v2") < position("defaultStyle"),
+            target == "26.0"
+        );
+        for key in [
+            "imageProperties",
+            "textProperties",
+            "secondaryTextProperties",
+        ] {
+            let properties = &objects[config.link(key)];
+            assert_eq!(
+                properties.get("monochromaticTreatment").is_some(),
+                target == "26.0"
+            );
+        }
     }
 }

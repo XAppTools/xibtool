@@ -20,8 +20,9 @@ pub(super) fn label_attributes(
             None => None,
         },
     };
-    let text = text.map_or(Value::Nil, at);
-    attributes.push(("UIText", text));
+    if text.is_some() || !graph.context.simulator_layout() {
+        attributes.push(("UIText", text.map_or(Value::Nil, at)));
+    }
     if is("adjustsFontForContentSizeCategory") {
         attributes.push(("UIAdjustsFontForContentSizeCategory", Value::Empty));
     }

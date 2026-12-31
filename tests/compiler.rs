@@ -2,7 +2,7 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command};
 
 fn run(input: &Path, output: &Path, ok: bool) {
-    let result = Command::new(env!("CARGO_BIN_EXE_xapp-ibtool"))
+    let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
         .arg("--compile")
         .arg(output)
         .arg(input)
@@ -142,7 +142,7 @@ fn export_strings_keeps_distinct_keys_and_escapes_text() {
         </subviews></view>"#);
     fs::write(&src, xml).unwrap();
     let export = || {
-        Command::new(env!("CARGO_BIN_EXE_xapp-ibtool"))
+        Command::new(env!("CARGO_BIN_EXE_xibtool"))
             .arg(&src)
             .arg("--generate-strings-file")
             .arg(&dest)

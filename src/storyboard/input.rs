@@ -157,7 +157,6 @@ pub(super) fn text_view(
 ) -> Result<(), String> {
     let known = ["fontDescription", "textInputTraits", "dataDetectorType"];
     refuse_others(element, &[&VIEW_PARTS[..], &known].concat(), &["text"])?;
-    scroll::attributes(graph, element, attributes)?;
     let is = |name: &str, value: &str| element.attribute(name) == Some(value);
 
     // One that takes attributed text has no other text, font or colour.
@@ -168,6 +167,36 @@ pub(super) fn text_view(
         false => None,
     };
     let attributed = attributed.filter(|text| !text.text().is_empty());
+    let plain = if is_attributed {
+        None
+    } else {
+        text_of(element, "text")?
+    };
+    let simulator = graph.context.simulator_layout();
+    let content_size = if simulator {
+        let (_, _, width, height) = graph.context.frame_of(element);
+        if element.attribute("scrollEnabled") == Some("NO") {
+            Some(super::point(width, height))
+        } else if let Some(styled) = &attributed {
+            styled
+                .line_size(graph, width - 10.0)
+                .map(|size| system_text_block(width, size))
+        } else if is_attributed {
+            // UIKit's empty attributed editor has no UIFont in the archive.
+            Some(super::point(width, 30.0))
+        } else {
+            let description = element.child("fontDescription");
+            if description.is_some_and(|d| d.attribute("type") != Some("system")) {
+                None
+            } else {
+                let size = super::fonts::font_size(description, 17.0)?;
+                system_text_size(width, size, plain.as_deref().unwrap_or_default())
+            }
+        }
+    } else {
+        None
+    };
+    scroll::attributes(graph, element, attributes, content_size)?;
     let (font, colour, alignment) = match (is_attributed, &attributed) {
         (true, Some(attributed)) => {
             let text = text::long_string(graph, &attributed.text());
@@ -185,7 +214,7 @@ pub(super) fn text_view(
             let font = font_object(graph, element.child("fontDescription"), 17.0)?;
             let colour = colour_of(graph, element, "textColor")?;
             let alignment = text_alignment(element);
-            if let Some(text) = text_of(element, "text")?.filter(|text| !text.is_empty()) {
+            if let Some(text) = plain.filter(|text| !text.is_empty()) {
                 let (string, styled) = view_text(graph, element, &text)?;
                 attributes.push(("UIText", at(string)));
                 let look = text::plain(graph, styled, font, colour, alignment);
@@ -225,6 +254,13 @@ pub(super) fn text_view(
         attributes.push(("UIFindInteractionEnabled", Value::Empty));
     }
     traits(graph, element, attributes)?;
+    let secure = element
+        .child("textInputTraits")
+        .is_some_and(|input| input.attribute("secureTextEntry") == Some("YES"));
+    let popover = ("UITextAllowsNumberPadPopover", Value::Empty);
+    if simulator && !secure {
+        attributes.push(popover.clone());
+    }
     let text_kit = match element.attribute("layoutManager") {
         Some("textKit1") => Some(1),
         Some("textKit2") => Some(2),
@@ -233,14 +269,35 @@ pub(super) fn text_view(
     attributes.extend(text_kit.map(|kind| ("UITextViewTextKitCodingFlavor", Value::Small(kind))));
 
     let highlight = highlight(graph, scope, element)?;
-    attributes.push(("UITextHighlightAttributes", at(highlight)));
-    let input = element.child("textInputTraits");
-    if input.is_some_and(|input| input.attribute("secureTextEntry") == Some("YES")) {
+    let highlight = ("UITextHighlightAttributes", at(highlight));
+    if !simulator {
+        attributes.push(highlight.clone());
+    }
+    if secure {
         attributes.push(("UITextMathExpressionCompletionType", Value::Small(1)));
         attributes.push(("UITextAllowsTextAnimationsType", Value::Small(1)));
     }
-    attributes.push(("UITextAllowsNumberPadPopover", Value::Empty));
+    attributes.push(if simulator { highlight } else { popover });
     Ok(())
+}
+
+/// Simulator layout for system text with explicit line breaks.
+/// Wrapped text requires glyph advances. Leave its size to UIKit.
+fn system_text_size(width: f64, size: f64, text: &str) -> Option<Value> {
+    let mut lines = 0;
+    for line in text.split('\n') {
+        if line.contains(['\t', '\r']) || line.encode_utf16().count() as f64 * size > width - 10.0 {
+            return None;
+        }
+        lines += 1;
+    }
+    Some(system_text_block(width, f64::from(lines) * size))
+}
+
+fn system_text_block(width: f64, total_points: f64) -> Value {
+    // Measured across 8–40 pt with 1, 2 and 10 lines. Round the full block.
+    let height = 16.0 + (total_points * (2444.0 / 2048.0)).ceil();
+    super::point(width, height)
 }
 
 /// The text of a text view: as it is, and as its attributed text has it.
@@ -253,13 +310,20 @@ fn view_text(graph: &mut Graph, element: &Element, text: &str) -> Result<(usize,
     if let (true, Some(string)) = (is_short, graph.short_texts.get(text)) {
         return Ok((*string, *string));
     }
-    let is_translated = graph.context.is_base && element.attribute("customClass").is_none();
+    let standard = element.attribute("customClass").is_none();
+    let original = text;
+    let text = if standard {
+        graph.context.translated(element, "text", text)?
+    } else {
+        text
+    };
+    let is_translated = graph.context.is_base && standard;
     let string = match is_translated {
         true => graph.text(element, "text", text)?,
         false => text::long_string(graph, text),
     };
     if is_short {
-        graph.short_texts.insert(text.to_string(), string);
+        graph.short_texts.insert(original.to_string(), string);
         return Ok((string, string));
     }
     Ok((string, text::long_string(graph, text)))
@@ -288,7 +352,8 @@ fn highlight(graph: &mut Graph, scope: &Scope, element: &Element) -> Result<usiz
         colour = tint(graph, scope, holder)?;
     }
     let mut system = |name| {
-        let colour = colour::system(name).ok_or("a colour of a highlighted text is not known")?;
+        let colour = colour::system(name, graph.context.simulator_layout())
+            .ok_or("a colour of a highlighted text is not known")?;
         Ok::<_, String>(named_colour(graph, name, colour.components, colour.alpha))
     };
     let colour = match colour {
@@ -348,9 +413,15 @@ pub(super) fn search_bar(
             .enumerate()
             .map(|(index, title)| {
                 let property = format!("scopeButtonTitles[{index}]");
+                let mutable = title.name == "mutableString";
                 let title = decoded(title)
                     .map_err(|error| format!("the {property} of a <searchBar> {error}"))?;
-                graph.text(element, &property, &title)
+                if mutable && graph.context.simulator_layout() && !graph.context.is_base {
+                    let translated = graph.context.translated(element, &property, &title)?;
+                    Ok(text::mutable_string(graph, translated))
+                } else {
+                    graph.text(element, &property, &title)
+                }
             })
             .collect::<Result<_, _>>()?;
         if !titles.is_empty() {
@@ -432,6 +503,17 @@ fn opaque_colour(graph: &mut Graph, element: &Element, key: &str) -> Result<Opti
         return Ok(None);
     };
     let is_dynamic = matches!(name, ColourName::System(name) if !FIXED_COLOURS.contains(&name));
+    if graph.context.simulator_layout()
+        && let colour::Components::Grey(white) = colour.components
+        && (white == 0.0 || white == 1.0)
+    {
+        let fixed = if white == 0.0 {
+            "blackColor"
+        } else {
+            "whiteColor"
+        };
+        return Ok(Some(named_colour(graph, fixed, colour.components, 1.0)));
+    }
     let base = match is_dynamic {
         true => colour_of(graph, element, key)?,
         false => None,

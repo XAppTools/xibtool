@@ -21,7 +21,9 @@ pub(super) fn image_view_attributes(
     }
     let symbol = symbol_configuration(graph, element, "preferredSymbolConfiguration")?;
     attributes.extend(symbol.map(|symbol| ("UIPreferredSymbolConfiguration", at(symbol))));
-    if element.attribute("adjustsImageWhenAncestorFocused") == Some("YES") {
+    if element.attribute("adjustsImageWhenAncestorFocused") == Some("YES")
+        && !graph.context.simulator_layout()
+    {
         attributes.push(("UIAdjustsImageWhenAncestorFocused", Value::Empty));
     }
     Ok(())

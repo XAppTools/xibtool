@@ -158,19 +158,30 @@ fn switch(settings: &mut Settings) -> Result<(), String> {
     settings.flag(("on", "YES"), "UISwitchOn", true);
     settings.colour("onTintColor", "UISwitchOnTintColor")?;
     // A view in the bar of a controller can have the tint of the storyboard.
-    let tint = settings
+    if let Some(position) = settings
         .attributes
         .iter()
-        .find(|(key, _)| *key == "UITintColor");
-    let tint = tint.map(|(_, colour)| ("UISwitchTintColor", colour.clone()));
-    settings.attributes.extend(tint);
+        .position(|(key, _)| *key == "UITintColor")
+    {
+        let colour = if settings.graph.context.simulator_layout() {
+            settings.attributes.remove(position).1
+        } else {
+            settings.attributes[position].1.clone()
+        };
+        settings.push("UISwitchTintColor", colour);
+    }
     settings.colour("thumbTintColor", "UISwitchThumbTintColor")?;
     let styles = ["automatic", "checkbox", "sliding"];
-    let style = choice(settings.element, "preferredStyle", &styles)?;
+    let mut style = choice(settings.element, "preferredStyle", &styles)?;
+    if settings.graph.context.simulator_layout() && style.is_some() {
+        style = Some(Value::Small(2));
+    }
     settings
         .attributes
         .extend(style.map(|style| ("UISwitchStyle", style)));
-    if let Some(title) = text_of(settings.element, "title")? {
+    if let Some(title) = text_of(settings.element, "title")?
+        && !settings.graph.context.simulator_layout()
+    {
         let title = settings.graph.text(settings.element, "title", &title)?;
         settings.push("UISwitchTitle", at(title));
     }
@@ -184,7 +195,17 @@ fn slider(settings: &mut Settings) -> Result<(), String> {
         ("maxValue", "UIMaxValue", 1.0),
     ] {
         if let Some(value) = settings.number(name, stock, stock)? {
-            settings.push(key, Value::Number(value as f32));
+            let mut value = value as f32;
+            if name == "value" && settings.graph.context.simulator_layout() {
+                let min = number_attribute(settings.element, "minValue")?.unwrap_or(0.0) as f32;
+                let max = number_attribute(settings.element, "maxValue")?.unwrap_or(1.0) as f32;
+                let range = max - min;
+                if range.is_finite() && range > 0.0 {
+                    let position = ((value - min) / range).clamp(0.0, 1.0);
+                    value = min + position * range;
+                }
+            }
+            settings.push(key, Value::Number(value));
         }
     }
     settings.flag(("continuous", "NO"), "UIContinuous", false);
@@ -226,11 +247,10 @@ fn page_control(settings: &mut Settings) -> Result<(), String> {
     let current = current.min(pages - 1.0).max(0.0);
     settings.push("UICurrentPage", number(current as i64));
     settings.flag(("hidesForSinglePage", "YES"), "UIHideForSinglePage", true);
-    settings.flag(
-        ("defersCurrentPageDisplay", "YES"),
-        "UIDefersCurrentPageDisplay",
-        true,
-    );
+    if settings.is("defersCurrentPageDisplay", "YES") && !settings.graph.context.simulator_layout()
+    {
+        settings.push("UIDefersCurrentPageDisplay", Value::Empty);
+    }
     settings.colour(
         "currentPageIndicatorTintColor",
         "UICurrentPageIndicatorTintColor",
@@ -242,17 +262,41 @@ fn page_control(settings: &mut Settings) -> Result<(), String> {
 fn progress_view(settings: &mut Settings) -> Result<(), String> {
     let progress = settings.number("progress", 0.0, 0.0)?.unwrap_or(0.0);
     let progress = progress.clamp(0.0, 1.0);
+    let simulator = settings.graph.context.simulator_layout();
+    let style = choice(settings.element, "progressViewStyle", &["default", "bar"])?;
+    if simulator {
+        settings.extend("UIProgressViewStyle", style.clone());
+    }
     if progress != 0.0 {
         settings.push("UIProgress", Value::Number(progress as f32));
     }
-    settings.image("progressImage", "UIProgressProgressImage")?;
-    settings.colour("progressTintColor", "UIProgressProgressTintColor")?;
-    let style = choice(settings.element, "progressViewStyle", &["default", "bar"])?;
-    settings
-        .attributes
-        .extend(style.map(|style| ("UIProgressViewStyle", style)));
-    settings.image("trackImage", "UIProgressTrackImage")?;
-    settings.colour("trackTintColor", "UIProgressTrackTintColor")?;
+    let track = (
+        "trackImage",
+        "UIProgressTrackImage",
+        "trackTintColor",
+        "UIProgressTrackTintColor",
+    );
+    let fill = (
+        "progressImage",
+        "UIProgressProgressImage",
+        "progressTintColor",
+        "UIProgressProgressTintColor",
+    );
+    for (image, key, tint, colour) in if simulator {
+        [track, fill]
+    } else {
+        [fill, track]
+    } {
+        let image = image_of(settings.graph, settings.element, image)?;
+        let tint = colour_of(settings.graph, settings.element, tint)?;
+        if !simulator || tint.is_none() {
+            settings.extend(key, image.map(at));
+        }
+        settings.extend(colour, tint.map(at));
+        if !simulator && key == fill.1 {
+            settings.extend("UIProgressViewStyle", style.clone());
+        }
+    }
     Ok(())
 }
 
@@ -284,7 +328,9 @@ fn activity_indicator(settings: &mut Settings) -> Result<(), String> {
     }
     settings.push("UIColor", Value::Nil);
     let name = "secondaryLabelColor";
-    if let Some(colour) = colour::system(name).filter(|_| is_modern) {
+    if let Some(colour) =
+        colour::system(name, settings.graph.context.simulator_layout()).filter(|_| is_modern)
+    {
         let colour = named_colour(settings.graph, name, colour.components, colour.alpha);
         settings.push("UITintColor", at(colour));
     }

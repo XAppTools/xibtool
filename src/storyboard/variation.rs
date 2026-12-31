@@ -150,6 +150,38 @@ pub(super) fn catalogue<'a>(element: &'a Element, key: &str) -> Option<&'a str> 
     settled.or_else(|| element.attribute("catalog"))
 }
 
+/// Xcode archives these properties on the object but omits their inline
+/// variation attributes. Keyed children and constraint constants survive.
+pub(super) fn normalize_attributes(element: &mut Element, report: &mut impl FnMut(&str, &str)) {
+    let omitted: &[&str] = match element.name.as_str() {
+        "constraint" => &["priority"],
+        "label" => &[
+            "numberOfLines",
+            "alpha",
+            "clipsSubviews",
+            "textAlignment",
+            "contentMode",
+            "userInteractionEnabled",
+            "autoresizesSubviews",
+            "multipleTouchEnabled",
+            "clearsContextBeforeDrawing",
+        ],
+        "imageView" => &["highlighted"],
+        _ => &[],
+    };
+    for child in &mut element.children {
+        if child.name == "variation" {
+            for &key in omitted {
+                if child.attribute(key).is_some() {
+                    report(element.attributes.get("id").map_or("", String::as_str), key);
+                    child.attributes.remove(key);
+                }
+            }
+        }
+        normalize_attributes(child, report);
+    }
+}
+
 /// Give each view of a document the settings that it has for these size classes. What it had
 /// for any size class goes into a variation of its own.
 pub(super) fn settle(element: &mut Element, classes: SizeClasses) {
@@ -536,7 +568,7 @@ struct Property {
 
 /// The properties, in the order of the nib. `ibtool` writes the `highlightedColor` of a label
 /// too, but UIKit stops the app because it has no property with that name.
-const PROPERTIES: [Property; 35] = {
+const PROPERTIES: [Property; 41] = {
     const fn on(
         path: &'static str,
         says: &'static [&'static str],
@@ -548,6 +580,16 @@ const PROPERTIES: [Property; 35] = {
     [
         on("alignment", &["alignment"], &["stackView"]),
         on("alpha", &["alpha"], &[]),
+        on("autoresizesSubviews", &["autoresizesSubviews"], &[]),
+        on(
+            "clearsContextBeforeDrawing",
+            &["clearsContextBeforeDrawing"],
+            &[],
+        ),
+        on("contentMode", &["contentMode"], &[]),
+        on("multipleTouchEnabled", &["multipleTouchEnabled"], &[]),
+        on("userInteractionEnabled", &["userInteractionEnabled"], &[]),
+        on("textAlignment", &["textAlignment"], TEXTS),
         on("clipsToBounds", &["clipsSubviews"], &[]),
         on("highlighted", &["highlighted"], &["imageView"]),
         on("numberOfLines", &["numberOfLines"], &["label"]),
@@ -720,13 +762,45 @@ fn value(
                 .map_err(|_| "Expected a nonnegative numberOfLines")?;
             Some(integer(graph, number(lines.into())))
         }
+        "contentMode" => {
+            let mode = element.attribute(path).unwrap_or("scaleToFill");
+            let code =
+                super::content_mode(mode).ok_or_else(|| format!("Unknown contentMode '{mode}'"))?;
+            Some(integer(graph, Value::Small(code)))
+        }
+        "textAlignment" => {
+            if is_attributed {
+                return Err("Use plain text to vary textAlignment".into());
+            }
+            if let Some(alignment) = element.attribute(path)
+                && !matches!(
+                    alignment,
+                    "left" | "center" | "right" | "justified" | "natural"
+                )
+            {
+                return Err(format!("Unknown textAlignment '{alignment}'"));
+            }
+            Some(integer(graph, Value::Small(super::text_alignment(element))))
+        }
+        "autoresizesSubviews"
+        | "clearsContextBeforeDrawing"
+        | "multipleTouchEnabled"
+        | "userInteractionEnabled" => {
+            let enabled = match element.attribute(path) {
+                Some("YES") => true,
+                Some("NO") => false,
+                None => path != "multipleTouchEnabled",
+                Some(other) => return Err(format!("Expected YES or NO for {path}, got {other}")),
+            };
+            Some(integer(graph, Value::Small(enabled.into())))
+        }
         "clipsToBounds" => Some(integer(graph, Value::Small(is("clipsSubviews").into()))),
         "highlighted" => Some(integer(graph, Value::Small(is(path).into()))),
         "alignment" | "axis" | "distribution" => {
             let value = choice(element, path, stack::choices(path))?;
             Some(integer(graph, value.unwrap_or(Value::Small(0))))
         }
-        "spacing" => match stack::spacing(element)? {
+        "spacing" => match stack::spacing(element, false)? {
             Some(spacing) => {
                 let value = vec![("NS.dblval", Value::Double(spacing))];
                 Some(graph.add("NSNumber", value))
@@ -742,6 +816,18 @@ fn value(
         | "layoutMarginsFollowReadableWidth"
         | "preservesSuperviewLayoutMargins" => Some(integer(graph, Value::Small(is(path).into()))),
         "layoutMargins" | "directionalLayoutMargins" => Some(margins(graph, element, path)?),
+        "highlightedImage"
+            if graph.context.versioned
+                && !is_own
+                && let Some(image) = keyed(element, "imageReference", path)
+                && image.attribute("catalog") == Some("system") =>
+        {
+            image
+                .attribute("image")
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing system image name")?;
+            None
+        }
         "image" | "highlightedImage" => image_of(graph, element, path)?,
         "font" => {
             let own = element.child("fontDescription");
@@ -765,7 +851,12 @@ fn value(
                 let place = graph.context.colour_place();
                 let (name, colour) = describe_colour(graph, colour, None, place)?;
                 let is_background = path == "backgroundColor" && is_own;
-                match is_background && table::says_its_own_background(view, (name, colour)) {
+                match is_background
+                    && table::says_its_own_background(
+                        view,
+                        (name, colour),
+                        graph.context.simulator_layout(),
+                    ) {
                     true => None,
                     false => Some(described_colour(graph, name, &colour)),
                 }
@@ -1068,10 +1159,16 @@ fn storage(
     let path = graph.string(path);
     let mut attributes = vec![("UIObject", at(object)), ("UIKeyPath", at(path))];
     let mut records = Vec::new();
-    let mut record = |graph: &mut Graph, classes, says| {
+    let mut record = |graph: &mut Graph, classes: SizeClasses, says| {
         let class = format!("{class}Record");
-        let classes = traits(graph, classes, any);
-        let attributes = [vec![("UITraitCollection", at(classes))], says].concat();
+        let traits = if graph.context.simulator_layout()
+            && classes.traits() == [None, None, Some(0), None, None]
+        {
+            Value::Nil
+        } else {
+            at(traits(graph, classes, any))
+        };
+        let attributes = [vec![("UITraitCollection", traits)], says].concat();
         records.push(graph.add(&class, attributes));
     };
     match change {

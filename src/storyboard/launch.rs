@@ -4,6 +4,7 @@ use super::*;
 // Preserve the launch document's canonical filenames and defaults for
 // frameless launch art. Explicit settings always win.
 pub fn prepare_launch(document: &mut Element) -> Result<(), String> {
+    let versioned = document.attribute("toolsVersion").is_some();
     let scenes = document
         .children
         .iter_mut()
@@ -25,6 +26,11 @@ pub fn prepare_launch(document: &mut Element) -> Result<(), String> {
         .find(|e| e.name == "view")
         .ok_or("Missing launch view")?;
     let root = id_of(view)?.to_owned();
+    // Xcode documents retain their IDs and use the standard layout defaults.
+    // Handwritten launch templates keep their historical resource names.
+    if versioned {
+        return Ok(());
+    }
     if view.child("rect").is_none() {
         view.children.push(Element {
             name: "rect".into(),

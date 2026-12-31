@@ -5,7 +5,7 @@ use plist::Value;
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -46,20 +46,9 @@ fn read_package(src: &Path, destination: PathBuf) -> Result<Package> {
             index = Some(Value::from_file(&path)?);
         } else {
             ensure!(name.ends_with(".nib"), "File inatteso: {name}");
-            let mut header = [0; 50];
-            let mut file = fs::File::open(&path)?;
-            file.read_exact(&mut header)
-                .with_context(|| format!("NIB incompleto: {name}"))?;
-            let word = |i| u32::from_le_bytes(header[i..i + 4].try_into().unwrap());
-            let offsets = [22, 30, 38, 46].map(word);
-            ensure!(
-                header.starts_with(b"NIBArchive")
-                    && word(10) == 1
-                    && offsets[0] == 50
-                    && offsets.windows(2).all(|p| p[0] < p[1])
-                    && u64::from(offsets[3]) < file.metadata()?.len(),
-                "Intestazione NIB non valida: {name}"
-            );
+            let file = fs::File::open(&path)?;
+            crate::nib::validate(&mut std::io::BufReader::new(file))
+                .with_context(|| format!("NIB non valido: {name}"))?;
         }
         files.push(path);
     }
@@ -132,7 +121,7 @@ fn resolve(packages: &BTreeMap<(String, String), Package>) -> Result<()> {
     Ok(())
 }
 
-pub fn link(inputs: &[PathBuf], output: &Path, notices: bool) -> Result<()> {
+pub fn link(inputs: &[PathBuf], output: &Path, mut notice: impl FnMut(&Path)) -> Result<()> {
     let mut packages = BTreeMap::new();
     let mut destinations = HashSet::new();
     for src in inputs {
@@ -185,10 +174,8 @@ pub fn link(inputs: &[PathBuf], output: &Path, notices: bool) -> Result<()> {
             bail!("{}: {error:#}", dest.display());
         }
     }
-    if notices {
-        for path in created {
-            eprintln!("{}: note: storyboard collegato", path.display());
-        }
+    for path in created {
+        notice(path);
     }
     Ok(())
 }

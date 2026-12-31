@@ -42,7 +42,9 @@ pub(super) fn with_sorted_constraints(document: &Element, frames: &Frames) -> El
     let mut document = document.clone();
     sort(&mut document, &holders);
     // Launch art is constrained from the foreground to the background.
-    if document.attribute("launchScreen") == Some("YES") {
+    if document.attribute("toolsVersion").is_none()
+        && document.attribute("launchScreen") == Some("YES")
+    {
         fn front_first(view: &mut Element) {
             let own = view.attribute("id").map(str::to_owned);
             if let Some(subs) = view.child("subviews")

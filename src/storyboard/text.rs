@@ -67,6 +67,7 @@ pub(super) fn attributed_text<'a>(
     element: &'a Element,
     key: &str,
 ) -> Result<Option<AttributedText<'a>>, String> {
+    let label = element.name == "label";
     let Some(element) = keyed(element, "attributedString", key) else {
         return Ok(None);
     };
@@ -77,7 +78,7 @@ pub(super) fn attributed_text<'a>(
             continue;
         }
         let run = match fragment.child("attributes") {
-            Some(attributes) => run(graph, text, attributes)?,
+            Some(attributes) => run(graph, text, attributes, label && !runs.is_empty())?,
             None => Run {
                 text,
                 objects: Vec::new(),
@@ -92,10 +93,26 @@ pub(super) fn attributed_text<'a>(
     Ok(Some(AttributedText { runs }))
 }
 
-fn run<'a>(graph: &mut Graph, text: String, attributes: &'a Element) -> Result<Run<'a>, String> {
+fn run<'a>(
+    graph: &mut Graph,
+    text: String,
+    attributes: &'a Element,
+    later_label_run: bool,
+) -> Result<Run<'a>, String> {
     let mut objects = Vec::new();
     for name in COLOURS {
-        let colour = colour_of(graph, attributes, name)?;
+        let colour = super::read_colour(graph, attributes, name)?.map(|(source, mut value)| {
+            // The first foreground also sets UILabel.textColor. Later foregrounds
+            // only occur in attributed text unless another view uses the same asset.
+            if later_label_run
+                && name == "NSColor"
+                && graph.context.simulator_layout()
+                && matches!(source, super::ColourName::Catalogue(_))
+            {
+                value = crate::colour::UNKNOWN;
+            }
+            super::described_colour(graph, source, &value)
+        });
         objects.extend(colour.map(|colour| (name, colour)));
     }
     for name in NUMBERS {
@@ -307,6 +324,26 @@ impl AttributedText<'_> {
             })
     }
 
+    /// Largest system font in a single line of attributed text.
+    pub(super) fn line_size(&self, graph: &Graph, mut available: f64) -> Option<f64> {
+        self.runs.iter().try_fold(0_f64, |largest, run| {
+            if run.text.contains(['\n', '\r', '\t']) {
+                return None;
+            }
+            let attributes = &graph.objects[run.object("NSFont")?].attributes;
+            if !attributes.iter().any(|(key, _)| *key == "UISystemFont") {
+                return None;
+            }
+            attributes.iter().find_map(|attr| match attr {
+                ("NSSize", Value::Double(size)) => {
+                    available -= run.text.encode_utf16().count() as f64 * size;
+                    (available >= 0.0).then_some(largest.max(*size))
+                }
+                _ => None,
+            })
+        })
+    }
+
     fn first_paragraph(&self) -> Option<&Element> {
         self.runs.iter().find_map(|run| run.paragraph)
     }
@@ -319,7 +356,7 @@ impl AttributedText<'_> {
     /// The text of a button, as the document has it.
     pub(super) fn object(&self, graph: &mut Graph) -> Result<usize, String> {
         let text = graph.string(&self.text());
-        self.styled(graph, text, None)
+        self.styled(graph, text, None, false)
     }
 
     /// The text of a refresh control, which has its first paragraph style for all of it.
@@ -345,7 +382,7 @@ impl AttributedText<'_> {
     /// The text of a text view.
     pub(super) fn view_object(&self, graph: &mut Graph) -> Result<usize, String> {
         let text = long_string(graph, &self.text());
-        self.styled(graph, text, None)
+        self.styled(graph, text, None, graph.context.simulator_layout())
     }
 
     /// The text of a text field, which gives it a `shadow`.
@@ -359,7 +396,7 @@ impl AttributedText<'_> {
         });
         graph.field_shadow = Some(shadow);
         let text = graph.string(&self.text());
-        self.styled(graph, text, Some(shadow))
+        self.styled(graph, text, Some(shadow), false)
     }
 
     fn styled(
@@ -367,15 +404,18 @@ impl AttributedText<'_> {
         graph: &mut Graph,
         text: usize,
         shadow: Option<usize>,
+        inherit_paragraph: bool,
     ) -> Result<usize, String> {
         let mut looks = Vec::new();
+        let mut inherited = None;
         for run in &self.runs {
             let mut objects = run.objects.clone();
             if let Some(style) = run.paragraph {
-                objects.push((
-                    PARAGRAPH,
-                    shared_paragraph(graph, run, own_paragraph(style)?),
-                ));
+                inherited = Some(shared_paragraph(graph, run, own_paragraph(style)?));
+            }
+            objects.extend(inherited.map(|style| (PARAGRAPH, style)));
+            if !inherit_paragraph || run.text.contains(['\n', '\r']) {
+                inherited = None;
             }
             objects.extend(shadow.map(|shadow| ("NSShadow", shadow)));
             looks.push((run.text.as_str(), look(graph, objects)));

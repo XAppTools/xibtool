@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.Cocoa.XIB" version="3.0" toolsVersion="24412" targetRuntime="MacOSX.Cocoa" propertyAccessControl="none">
+    <dependencies><deployment identifier="macosx"/><plugIn identifier="com.apple.InterfaceBuilder.CocoaPlugin" version="24412"/></dependencies>
+    <objects>
+        <customObject id="-2" userLabel="File's Owner" customClass="NSApplication">
+            <connections><outlet property="delegate" destination="delegate" id="delegateOutlet"/></connections>
+        </customObject>
+        <customObject id="-1" userLabel="First Responder" customClass="FirstResponder"/>
+        <customObject id="-3" userLabel="Application"/>
+        <customObject id="delegate" customClass="DemoDelegate"/>
+        <menu title="Main Menu" systemMenu="main" id="main">
+            <items>
+                <menuItem title="Demo" id="app">
+                    <menu key="submenu" title="Demo" systemMenu="apple" id="apple">
+                        <items>
+                            <menuItem title="Hide Others" keyEquivalent="h" id="hide">
+                                <modifierMask key="keyEquivalentModifierMask" option="YES" command="YES"/>
+                                <connections><action selector="hideOtherApplications:" target="-1" id="hideAction"/></connections>
+                            </menuItem>
+                            <menuItem id="separator" isSeparatorItem="YES"/>
+                            <menuItem title="Quit Demo" keyEquivalent="q" id="quit">
+                                <connections><action selector="terminate:" target="-2" id="quitAction"/></connections>
+                            </menuItem>
+                        </items>
+                    </menu>
+                </menuItem>
+            </items>
+        </menu>
+    </objects>
+</document>

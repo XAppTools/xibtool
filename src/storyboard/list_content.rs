@@ -63,8 +63,11 @@ impl Style {
     }
 
     /// The space around the texts: top, leading, bottom, trailing.
-    fn margins(&self) -> [f64; 4] {
+    fn margins(&self, simulator: bool) -> [f64; 4] {
         match self.name() {
+            "cell" | "subtitleCell" | "valueCell" if simulator => [15.0, 16.0, 15.0, 8.0],
+            "plainHeader" | "groupedHeader" if simulator => [10.0, 8.0, 10.0, 8.0],
+            "plainFooter" | "groupedFooter" if simulator => [8.0, 8.0, 6.0, 8.0],
             "cell" | "valueCell" => [11.0, 16.0, 11.0, 8.0],
             "subtitleCell" => [4.0, 16.0, 4.0, 8.0],
             "groupedHeader" => [17.0, 8.0, 6.0, 8.0],
@@ -183,11 +186,23 @@ pub(super) fn left_out(element: &Element, warnings: &mut Vec<String>) {
 }
 
 /// Where the line under a cell starts.
-pub(super) fn separator_start(cell: &Element, configuration: &Element) -> Result<f64, String> {
-    let [_, leading, ..] = Style::of(configuration)?.margins();
+pub(super) fn separator_start(
+    cell: &Element,
+    configuration: &Element,
+    simulator: bool,
+) -> Result<f64, String> {
+    let [_, mut leading, ..] = Style::of(configuration)?.margins(simulator);
+    if simulator && text_of(configuration, "text")?.is_none() {
+        leading = 8.0;
+    }
     let own = directional_margins(cell).map(|margins| number_attribute(margins, "leading"));
     let own = own.transpose()?.flatten().unwrap_or(0.0);
-    Ok(leading.max(own))
+    Ok(leading.max(own)
+        + if simulator {
+            super::table::indentation(cell)?
+        } else {
+            0.0
+        })
 }
 
 /// The view that shows the texts of a cell. It is there in place of the content view.
@@ -198,22 +213,44 @@ pub(super) fn view(
     (_, _, width, height): Frame,
 ) -> Result<usize, String> {
     let style = Style::of(configuration)?;
-    let [top, leading, bottom, trailing] = style.margins();
-    let image = image_properties(graph)?;
+    let [top, leading, bottom, trailing] = style.margins(graph.context.simulator_layout());
+    let width = if graph.context.simulator_layout() {
+        let accessory = match cell.attribute("accessoryType") {
+            Some("checkmark") => 32.0,
+            Some("disclosureIndicator") => 19.0,
+            _ => 0.0,
+        };
+        (width - accessory).max(0.0)
+    } else {
+        width
+    };
+    let sidebar_item = style.is_sidebar() && style.name() != "sidebarHeader";
+    let image = image_properties(graph, sidebar_item)?;
     let text = |graph: &mut Graph, name: &str| {
         let text = text_of(configuration, name)?;
         let text = text.map(|text| graph.text(cell, &format!("{KEY}.{name}"), &text));
         text.transpose()
     };
     let first = text(graph, "text")?;
-    let font = text_style_font(graph, BODY)?;
+    let simulator = graph.context.simulator_layout();
+    let primary = match style.name() {
+        "plainHeader" | "groupedHeader" if simulator => "UICTFontTextStyleEmphasizedBody",
+        "plainFooter" | "groupedFooter" if simulator => "UICTFontTextStyleShortFootnote",
+        _ => BODY,
+    };
+    let font = text_style_font(graph, primary, simulator && style.name() == "sidebarHeader")?;
     let first = text_properties(graph, &style, first, font, false);
     let second = text(graph, "secondaryText")?;
-    let font = match style.has_grey_second_text() {
-        // `ibtool` has the same font twice for this one.
-        true if style.name() != "sidebarHeader" => font,
-        true => text_style_font(graph, BODY)?,
-        false => text_style_font(graph, "UICTFontTextStyleCaption1")?,
+    let font = match style.name() {
+        _ if simulator && style.is_sidebar() => {
+            text_style_font(graph, "UICTFontTextStyleFootnote", false)?
+        }
+        "cell" | "subtitleCell" if simulator => {
+            text_style_font(graph, "UICTFontTextStyleSubhead", false)?
+        }
+        "sidebarHeader" => text_style_font(graph, BODY, false)?,
+        _ if style.has_grey_second_text() => font,
+        _ => text_style_font(graph, "UICTFontTextStyleCaption1", false)?,
     };
     let second = text_properties(graph, &style, second, font, true);
     let margins = graph.string(&format!("{{{top}, {leading}, {bottom}, {trailing}}}"));
@@ -224,50 +261,57 @@ pub(super) fn view(
     let side_by_side = "prefersSideBySideTextAndSecondaryText";
     let is_side_by_side = configuration.attribute(side_by_side) == Some("YES");
     let style_number = || Value::Small(style.0);
-    let configured = graph.add(
-        "UIListContentConfiguration",
-        vec![
-            ("imageProperties", at(image)),
-            ("textProperties", at(first)),
-            ("secondaryTextProperties", at(second)),
-            ("axesPreservingSuperviewLayoutMargins", Value::Small(1)),
-            (
-                "hasCustomized-axesPreservingSuperviewLayoutMargins",
-                Value::Flag,
-            ),
-            ("directionalLayoutMargins", at(margins)),
-            ("hasCustomized-directionalLayoutMargins", Value::Flag),
-            (side_by_side, truth(is_side_by_side)),
-            (
-                "hasCustomized-prefersSideBySideTextAndSecondaryText",
-                Value::Empty,
-            ),
-            ("imageToTextPadding", padding("imageToTextPadding")?),
-            ("hasCustomized-imageToTextPadding", Value::Empty),
-            (
-                "textToSecondaryTextHorizontalPadding",
-                padding("textToSecondaryTextHorizontalPadding")?,
-            ),
-            (
-                "hasCustomized-textToSecondaryTextHorizontalPadding",
-                Value::Empty,
-            ),
-            (
-                "textToSecondaryTextVerticalPadding",
-                padding("textToSecondaryTextVerticalPadding")?,
-            ),
-            (
-                "hasCustomized-textToSecondaryTextVerticalPadding",
-                Value::Empty,
-            ),
-            ("enforcesMinimumHeight", truth(!style.is_header_or_footer())),
-            ("hasCustomized-enforcesMinimumHeight", Value::Flag),
-            ("alpha", Value::Double(1.0)),
-            ("defaultStyle", style_number()),
-            ("defaultStyle_v2", style_number()),
-            ("isSidebarStyle", truth(style.is_sidebar())),
-        ],
-    );
+    let mut settings = vec![
+        ("imageProperties", at(image)),
+        ("textProperties", at(first)),
+        ("secondaryTextProperties", at(second)),
+        ("axesPreservingSuperviewLayoutMargins", Value::Small(1)),
+        (
+            "hasCustomized-axesPreservingSuperviewLayoutMargins",
+            Value::Flag,
+        ),
+        ("directionalLayoutMargins", at(margins)),
+        ("hasCustomized-directionalLayoutMargins", Value::Flag),
+        (side_by_side, truth(is_side_by_side)),
+        (
+            "hasCustomized-prefersSideBySideTextAndSecondaryText",
+            Value::Empty,
+        ),
+        ("imageToTextPadding", padding("imageToTextPadding")?),
+        ("hasCustomized-imageToTextPadding", Value::Empty),
+        (
+            "textToSecondaryTextHorizontalPadding",
+            padding("textToSecondaryTextHorizontalPadding")?,
+        ),
+        (
+            "hasCustomized-textToSecondaryTextHorizontalPadding",
+            Value::Empty,
+        ),
+        (
+            "textToSecondaryTextVerticalPadding",
+            padding("textToSecondaryTextVerticalPadding")?,
+        ),
+        (
+            "hasCustomized-textToSecondaryTextVerticalPadding",
+            Value::Empty,
+        ),
+        ("enforcesMinimumHeight", truth(!style.is_header_or_footer())),
+        ("hasCustomized-enforcesMinimumHeight", Value::Flag),
+        ("alpha", Value::Double(1.0)),
+        ("defaultStyle", style_number()),
+        ("defaultStyle_v2", style_number()),
+        ("isSidebarStyle", truth(style.is_sidebar())),
+    ];
+    if graph.context.simulator_layout() {
+        settings.sort_by_key(|(key, _)| match *key {
+            "defaultStyle_v2" => 1,
+            "defaultStyle" => 2,
+            "isSidebarStyle" => 3,
+            k if k.starts_with("hasCustomized-") => 4,
+            _ => 0,
+        });
+    }
+    let configured = graph.add("UIListContentConfiguration", settings);
     let attributes = vec![
         ("UIBounds", rect(0.0, 0.0, width, height)),
         ("UICenter", point(width / 2.0, height / 2.0)),
@@ -286,8 +330,25 @@ pub(super) fn view(
     Ok(graph.push("UIListContentView", attributes, false))
 }
 
+fn treatment(graph: &Graph, settings: &mut super::Attributes, automatic: bool) {
+    if graph.context.simulator_layout() {
+        settings.extend([
+            (
+                "monochromaticTreatment",
+                if automatic {
+                    number(-1)
+                } else {
+                    Value::Small(0)
+                },
+            ),
+            ("hasCustomized-monochromaticTreatment", Value::Flag),
+        ]);
+        settings.sort_by_key(|(key, _)| key.starts_with("hasCustomized-"));
+    }
+}
+
 /// The look of an image. Interface Builder has no setting for one.
-fn image_properties(graph: &mut Graph) -> Result<usize, String> {
+fn image_properties(graph: &mut Graph, sidebar_item: bool) -> Result<usize, String> {
     let body = graph.string(BODY);
     let symbol = vec![
         ("UISymbolScale", Value::Small(3)),
@@ -296,38 +357,37 @@ fn image_properties(graph: &mut Graph) -> Result<usize, String> {
     let symbol = graph.add("UIImageSymbolConfiguration", symbol);
     let stroke = clear(graph);
     let zero = || Value::Small(0);
-    Ok(graph.add(
-        "UIListContentImageProperties",
-        vec![
-            ("image", Value::Nil),
-            ("preferredSymbolConfiguration", at(symbol)),
-            ("hasCustomized-preferredSymbolConfiguration", Value::Flag),
-            ("tintColor", Value::Nil),
-            ("hasCustomized-tintColor", Value::Flag),
-            ("tintColorTransformerIdentifier", zero()),
-            ("hasCustomized-tintColorTransformerIdentifier", Value::Flag),
-            ("cornerRadius", Value::Double(0.0)),
-            ("hasCustomized-cornerRadius", Value::Flag),
-            ("reservedLayoutSize", point(0.0, 0.0)),
-            ("hasCustomized-reservedLayoutSize", Value::Flag),
-            ("maximumSize", point(0.0, 0.0)),
-            ("hasCustomized-maximumSize", Value::Flag),
-            ("accessibilityIgnoresInvertColors", Value::Flag),
-            (
-                "hasCustomized-accessibilityIgnoresInvertColors",
-                Value::Flag,
-            ),
-            ("strokeColor", at(stroke)),
-            ("hasCustomized-strokeColor", Value::Flag),
-            ("strokeColorTransformerIdentifier", zero()),
-            (
-                "hasCustomized-strokeColorTransformerIdentifier",
-                Value::Flag,
-            ),
-            ("strokeWidth", Value::Double(0.0)),
-            ("hasCustomized-strokeWidth", Value::Flag),
-        ],
-    ))
+    let mut settings = vec![
+        ("image", Value::Nil),
+        ("preferredSymbolConfiguration", at(symbol)),
+        ("hasCustomized-preferredSymbolConfiguration", Value::Flag),
+        ("tintColor", Value::Nil),
+        ("hasCustomized-tintColor", Value::Flag),
+        ("tintColorTransformerIdentifier", zero()),
+        ("hasCustomized-tintColorTransformerIdentifier", Value::Flag),
+        ("cornerRadius", Value::Double(0.0)),
+        ("hasCustomized-cornerRadius", Value::Flag),
+        ("reservedLayoutSize", point(0.0, 0.0)),
+        ("hasCustomized-reservedLayoutSize", Value::Flag),
+        ("maximumSize", point(0.0, 0.0)),
+        ("hasCustomized-maximumSize", Value::Flag),
+        ("accessibilityIgnoresInvertColors", Value::Flag),
+        (
+            "hasCustomized-accessibilityIgnoresInvertColors",
+            Value::Flag,
+        ),
+        ("strokeColor", at(stroke)),
+        ("hasCustomized-strokeColor", Value::Flag),
+        ("strokeColorTransformerIdentifier", zero()),
+        (
+            "hasCustomized-strokeColorTransformerIdentifier",
+            Value::Flag,
+        ),
+        ("strokeWidth", Value::Double(0.0)),
+        ("hasCustomized-strokeWidth", Value::Flag),
+    ];
+    treatment(graph, &mut settings, sidebar_item);
+    Ok(graph.add("UIListContentImageProperties", settings))
 }
 
 /// One of the two texts with its look, which only the style decides.
@@ -339,86 +399,123 @@ fn text_properties(
     is_second: bool,
 ) -> usize {
     let is_grey = match is_second {
-        true => style.has_grey_second_text(),
+        true => graph.context.simulator_layout() || style.has_grey_second_text(),
         false => style.has_grey_text(),
     };
-    let colour = match colour::system("secondaryLabelColor").filter(|_| is_grey) {
+    let colour = match colour::system("secondaryLabelColor", graph.context.simulator_layout())
+        .filter(|_| is_grey)
+    {
         Some(grey) => named_colour(graph, "secondaryLabelColor", grey.components, grey.alpha),
         None => label_colour(graph),
     };
     let is_sidebar = style.is_sidebar();
     let zero = || Value::Small(0);
-    graph.add(
-        "UIListContentTextProperties",
-        vec![
-            ("text", text.map_or(Value::Nil, at)),
-            ("font", at(font)),
-            ("hasCustomized-font", Value::Flag),
-            ("color", at(colour)),
-            ("hasCustomized-color", Value::Flag),
-            ("colorTransformerIdentifier", zero()),
-            ("hasCustomized-colorTransformerIdentifier", Value::Flag),
-            ("alignment", zero()),
-            ("hasCustomized-alignment", Value::Flag),
-            ("lineBreakMode", Value::Small(4)),
-            ("hasCustomized-lineBreakMode", Value::Flag),
-            ("attributedText", Value::Nil),
-            ("numberOfLines", Value::Small(is_sidebar.into())),
-            ("hasCustomized-numberOfLines", Value::Flag),
-            ("adjustsFontSizeToFitWidth", truth(is_sidebar)),
-            ("hasCustomized-adjustsFontSizeToFitWidth", Value::Flag),
-            (
-                "minimumScaleFactor",
-                Value::Double(if is_sidebar { 0.9 } else { 0.0 }),
+    let mut settings = vec![
+        ("text", text.map_or(Value::Nil, at)),
+        ("font", at(font)),
+        ("hasCustomized-font", Value::Flag),
+        ("color", at(colour)),
+        ("hasCustomized-color", Value::Flag),
+        ("colorTransformerIdentifier", zero()),
+        ("hasCustomized-colorTransformerIdentifier", Value::Flag),
+        ("alignment", zero()),
+        ("hasCustomized-alignment", Value::Flag),
+        ("lineBreakMode", Value::Small(4)),
+        ("hasCustomized-lineBreakMode", Value::Flag),
+        ("attributedText", Value::Nil),
+        ("numberOfLines", Value::Small(is_sidebar.into())),
+        ("hasCustomized-numberOfLines", Value::Flag),
+        ("adjustsFontSizeToFitWidth", truth(is_sidebar)),
+        ("hasCustomized-adjustsFontSizeToFitWidth", Value::Flag),
+        (
+            "minimumScaleFactor",
+            Value::Double(if is_sidebar { 0.9 } else { 0.0 }),
+        ),
+        ("hasCustomized-minimumScaleFactor", Value::Flag),
+        ("allowsDefaultTighteningForTruncation", truth(is_sidebar)),
+        (
+            "hasCustomized-allowsDefaultTighteningForTruncation",
+            Value::Flag,
+        ),
+        ("adjustsFontForContentSizeCategory", Value::Empty),
+        (
+            "hasCustomized-adjustsFontForContentSizeCategory",
+            Value::Flag,
+        ),
+        (
+            "showsExpansionTextWhenTruncated",
+            truth(!style.is_header_or_footer()),
+        ),
+        ("hasCustomized-showsExpansionTextWhenTruncated", Value::Flag),
+        (
+            "transform",
+            Value::Small(
+                (!graph.context.simulator_layout()
+                    && style.name() == "groupedHeader"
+                    && !is_second)
+                    .into(),
             ),
-            ("hasCustomized-minimumScaleFactor", Value::Flag),
-            ("allowsDefaultTighteningForTruncation", truth(is_sidebar)),
-            (
-                "hasCustomized-allowsDefaultTighteningForTruncation",
-                Value::Flag,
-            ),
-            ("adjustsFontForContentSizeCategory", Value::Empty),
-            (
-                "hasCustomized-adjustsFontForContentSizeCategory",
-                Value::Flag,
-            ),
-            (
-                "showsExpansionTextWhenTruncated",
-                truth(!style.is_header_or_footer()),
-            ),
-            ("hasCustomized-showsExpansionTextWhenTruncated", Value::Flag),
-            (
-                "transform",
-                Value::Small((style.name() == "groupedHeader" && !is_second).into()),
-            ),
-            ("hasCustomized-transform", Value::Flag),
-            ("marqueeWhenAncestorFocused", Value::Flag),
-            ("hasCustomized-marqueeWhenAncestorFocused", Value::Flag),
-        ],
-    )
+        ),
+        ("hasCustomized-transform", Value::Flag),
+        ("marqueeWhenAncestorFocused", Value::Flag),
+        ("hasCustomized-marqueeWhenAncestorFocused", Value::Flag),
+    ];
+    treatment(
+        graph,
+        &mut settings,
+        !is_second && is_sidebar && style.name() != "sidebarHeader",
+    );
+    graph.add("UIListContentTextProperties", settings)
 }
 
 /// The font of a text style at its usual size. Another view has only the name of the style.
-/// No two configurations share one.
-fn text_style_font(graph: &mut Graph, name: &str) -> Result<usize, String> {
-    let (style, size, smallest) = text_style(name)?;
-    let entries = [
+/// Simulator archives share matching descriptors across configurations.
+fn text_style_font(graph: &mut Graph, name: &str, medium: bool) -> Result<usize, String> {
+    let (style, size, smallest) = match name {
+        "UICTFontTextStyleEmphasizedBody" => (name, 17.0, 17.0),
+        "UICTFontTextStyleShortFootnote" => (name, 13.0, 13.0),
+        _ => text_style(name)?,
+    };
+    let mut entries = vec![
         graph.string("NSCTFontSizeCategoryAttribute"),
         graph.add("NSNumber", vec![("NS.intval", Value::Small(3))]),
+    ];
+    let (family, traits) = if medium {
+        let weight = graph.string("NSCTFontWeightTrait");
+        let amount = graph.add(
+            "NSNumber",
+            vec![("NS.dblval", Value::Double(0.23_f32 as f64))],
+        );
+        entries.push(graph.string("NSCTFontTraitsAttribute"));
+        entries.push(graph.collection("NSDictionary", &[weight, amount]));
+        (".SFUI-Medium", 0)
+    } else if style == "UICTFontTextStyleEmphasizedBody" {
+        (".SFUI-Semibold", 2)
+    } else {
+        (".SFUI-Regular", 0)
+    };
+    entries.extend([
         graph.string("NSCTFontUIUsageAttribute"),
         graph.string(style),
         graph.string("NSFontSizeAttribute"),
         graph.add("NSNumber", vec![("NS.dblval", Value::Double(size))]),
-    ];
+    ]);
     let entries = graph.collection("NSDictionary", &entries);
-    let descriptor = graph.push(
-        "UIFontDescriptor",
-        vec![
-            ("UIFontDescriptorAttributes", at(entries)),
-            ("UIFontDescriptorOptions", number(0x8000_8404)),
-        ],
-        false,
-    );
-    let first = ("UIFontDescriptor", at(descriptor));
-    Ok(font(graph, ".SFUI-Regular", first, size, smallest, 0))
+    let attributes = vec![
+        ("UIFontDescriptorAttributes", at(entries)),
+        ("UIFontDescriptorOptions", number(0x8000_8404)),
+    ];
+    let descriptor = if graph.context.simulator_layout() {
+        graph.add("UIFontDescriptor", attributes)
+    } else {
+        graph.push("UIFontDescriptor", attributes, false)
+    };
+    Ok(font(
+        graph,
+        family,
+        ("UIFontDescriptor", at(descriptor)),
+        size,
+        smallest,
+        traits,
+    ))
 }

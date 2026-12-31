@@ -7,10 +7,6 @@ description = "Standalone iOS Interface Builder compiler for XAppStudio"
 publish = false
 repository = "https://github.com/XAppTools/xibtool"
 
-[[bin]]
-name = "xapp-ibtool"
-path = "src/main.rs"
-
 [dependencies]
 anyhow = "1.0"
 base64 = "0.22"

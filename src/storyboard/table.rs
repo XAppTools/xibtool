@@ -141,7 +141,8 @@ pub(super) const GROUPED_BACKGROUND: &str = "systemGroupedBackgroundColor";
 
 /// The background of a table that has none of its own.
 pub(super) fn background(graph: &mut Graph, table: &Element) -> Option<usize> {
-    let colour = colour::system(GROUPED_BACKGROUND).filter(|_| is_grouped(table))?;
+    let colour = colour::system(GROUPED_BACKGROUND, graph.context.simulator_layout())
+        .filter(|_| is_grouped(table))?;
     Some(named_colour(
         graph,
         GROUPED_BACKGROUND,
@@ -150,9 +151,12 @@ pub(super) fn background(graph: &mut Graph, table: &Element) -> Option<usize> {
     ))
 }
 
-/// Whether a colour without a name is the one that a table with the style `grouped` has without it.
-/// `ibtool` compares them as floats, and not for `insetGrouped`.
-pub(super) fn says_its_own_background(table: &Element, colour: (ColourName, Colour)) -> bool {
+/// The simulator also recognizes the default background of inset grouped tables.
+pub(super) fn says_its_own_background(
+    table: &Element,
+    colour: (ColourName, Colour),
+    simulator: bool,
+) -> bool {
     let parts = |colour: Colour| match colour.components {
         Components::Rgb(parts) => Some((parts.map(|part| part as f32), colour.alpha as f32)),
         Components::Grey(_) => None,
@@ -160,8 +164,9 @@ pub(super) fn says_its_own_background(table: &Element, colour: (ColourName, Colo
     let (ColourName::None, colour) = colour else {
         return false;
     };
-    let is_grouped = table.name == "tableView" && table.attribute("style") == Some("grouped");
-    is_grouped && parts(colour) == colour::system(GROUPED_BACKGROUND).and_then(parts)
+    table.name == "tableView"
+        && (table.attribute("style") == Some("grouped") || (simulator && is_grouped(table)))
+        && parts(colour) == colour::system(GROUPED_BACKGROUND, simulator).and_then(parts)
 }
 
 /// Where a header, a footer or the refresh control of the whole table is. The document's top is
@@ -248,7 +253,7 @@ pub(super) fn attributes(
         scene_of(graph.context, scope)?;
     }
 
-    scroll::attributes(graph, element, attributes)?;
+    scroll::attributes(graph, element, attributes, None)?;
 
     let style = match element.attribute("style") {
         None | Some("plain") => 0,
@@ -346,7 +351,12 @@ pub(super) fn attributes(
             attributes.push((key, at(graph.ids[id_of(bar)?])));
         }
     }
-    let separator = colour_of(graph, element, "separatorColor")?;
+    let mut separator = colour_of(graph, element, "separatorColor")?;
+    if separator.is_none() && graph.context.simulator_layout() {
+        let name = "separatorColor";
+        let colour = colour::system(name, true).ok_or("Missing system separator color")?;
+        separator = Some(named_colour(graph, name, colour.components, colour.alpha));
+    }
     attributes.extend(separator.map(|colour| ("UISeparatorColor", at(colour))));
     prototype_nibs(graph, scope, element, attributes)?;
     for (key, name) in [
@@ -611,6 +621,9 @@ pub(super) fn data_source(
             contents.push(cell);
         }
         let rows = match no_rows {
+            _ if graph.context.simulator_layout() && rows.is_empty() => {
+                graph.collection("NSArray", &[])
+            }
             Some(no_rows) if rows.is_empty() => no_rows,
             _ => {
                 let list = graph.push("NSArray", inlined(&rows), false);
@@ -634,6 +647,11 @@ pub(super) fn data_source(
     Ok(source)
 }
 
+pub(super) fn indentation(cell: &Element) -> Result<f64, String> {
+    let level = number_attribute(cell, "indentationLevel")?.unwrap_or(0.0);
+    Ok(level * number_attribute(cell, "indentationWidth")?.unwrap_or(10.0))
+}
+
 /// The line under a cell, which starts where its content does.
 pub(super) fn separator(
     graph: &mut Graph,
@@ -645,10 +663,31 @@ pub(super) fn separator(
         list_content::of(cell),
     ) {
         (Some(inset), _) => 8.0 + number_attribute(inset, "minX")?.unwrap_or(0.0),
-        (None, Some(configuration)) => list_content::separator_start(cell, configuration)?,
+        (None, Some(configuration)) => {
+            list_content::separator_start(cell, configuration, graph.context.simulator_layout())?
+        }
         (None, None) => 8.0,
     };
-    let width = width - start;
+    let end = if graph.context.simulator_layout()
+        && list_content::of(cell).is_some()
+        && keyed(cell, "inset", "separatorInset").is_none()
+    {
+        super::directional_margins(cell)
+            .map(|m| number_attribute(m, "trailing"))
+            .transpose()?
+            .flatten()
+            .unwrap_or(8.0)
+    } else if graph.context.simulator_layout() {
+        let inset = keyed(cell, "inset", "separatorInset");
+        8.0 + inset
+            .map(|i| number_attribute(i, "maxX"))
+            .transpose()?
+            .flatten()
+            .unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let width = width - start - end;
     let attributes = decoration((start, height - 1.0, width, 1.0));
     Ok(graph.push("_UITableViewCellSeparatorView", attributes, false))
 }

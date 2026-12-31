@@ -154,7 +154,8 @@ fn web_configuration(graph: &mut Graph, element: &Element) -> Result<usize, Stri
     let needs_action = element
         .child("audiovisualMediaTypes")
         .is_none_or(|types| ["all", "audio", "video"].iter().any(|kind| is(types, kind)));
-    let preferences = vec![
+    let simulator = graph.context.simulator_layout();
+    let mut preferences = vec![
         (
             "minimumFontSize",
             Value::Double(number_attribute(preferences, "minimumFontSize")?.unwrap_or(0.0)),
@@ -167,15 +168,25 @@ fn web_configuration(graph: &mut Graph, element: &Element) -> Result<usize, Stri
             "javaScriptEnabled",
             flag(preferences, "javaScriptEnabled", true),
         ),
-        ("textInteractionEnabled", Value::Empty),
-        ("shouldPrintBackgrounds", Value::Flag),
     ];
+    if simulator {
+        preferences.extend([
+            ("shouldPrintBackgrounds", Value::Flag),
+            ("tabFocusesLinks", Value::Flag),
+            ("textInteractionEnabled", Value::Empty),
+        ]);
+    } else {
+        preferences.extend([
+            ("textInteractionEnabled", Value::Empty),
+            ("shouldPrintBackgrounds", Value::Flag),
+        ]);
+    }
     let pool = graph.add("WKProcessPool", vec![]);
     let preferences = graph.add("WKPreferences", preferences);
     let controller = graph.add("WKUserContentController", vec![]);
     let store = vec![("isDefaultDataStore", Value::Empty)];
     let store = graph.add("WKWebsiteDataStore", store);
-    let attributes = vec![
+    let mut attributes = vec![
         ("processPool", at(pool)),
         ("preferences", at(preferences)),
         ("userContentController", at(controller)),
@@ -223,10 +234,18 @@ fn web_configuration(graph: &mut Graph, element: &Element) -> Result<usize, Stri
             "shouldDecidePolicyBeforeLoadingQuickLookPreview",
             Value::Empty,
         ),
+    ];
+    let indicator = ("scrollToTextFragmentIndicatorEnabled", Value::Empty);
+    if simulator {
+        attributes.push(indicator.clone());
+    }
+    attributes.extend([
         ("scrollToTextFragmentMarkingEnabled", Value::Empty),
         ("multiRepresentationHEICInsertionEnabled", Value::Flag),
-        ("scrollToTextFragmentIndicatorEnabled", Value::Empty),
-    ];
+    ]);
+    if !simulator {
+        attributes.push(indicator);
+    }
     Ok(graph.add("WKWebViewConfiguration", attributes))
 }
 
@@ -335,7 +354,9 @@ fn map_view(graph: &mut Graph, element: &Element) -> Result<Attributes, String> 
             ));
         }
     };
-    Ok(vec![
+    let simulator = graph.context.simulator_layout();
+    let points = on("showsPointsOfInterest");
+    let mut attributes = vec![
         ("MKDelegate", Value::Nil),
         ("MKMapType", Value::Small(map.kind)),
         ("MKZoomEnabled", on("zoomEnabled")),
@@ -344,18 +365,31 @@ fn map_view(graph: &mut Graph, element: &Element) -> Result<Attributes, String> 
         ("MKPitchEnabled", on("pitchEnabled")),
         ("MKRotateEnabled", on("rotateEnabled")),
         ("MKShowsBuildings", Value::Empty),
-        ("MKShowsTraffic", boolean(map.shows_traffic)),
+        (
+            "MKShowsTraffic",
+            boolean(map.shows_traffic && !(simulator && is_picture)),
+        ),
         ("MKShowsCompass", on("showsCompass")),
         ("MKShowsScaleKey", off("showsScale")),
-        ("MKShowsPointsOfInterest", on("showsPointsOfInterest")),
+        (
+            "MKShowsPointsOfInterest",
+            if simulator { Value::Empty } else { points },
+        ),
         ("MKPointOfInterestFilter", Value::Nil),
         (
             "MKPreferredConfiguration",
             at(graph.add(map.class, configuration)),
         ),
-        ("MKPitchButtonVisibility", Value::Small(pitch_button)),
-        ("MKShowsUserTrackingButton", off("showsUserTrackingButton")),
-    ])
+    ];
+    let pitch = ("MKPitchButtonVisibility", Value::Small(pitch_button));
+    let tracking = ("MKShowsUserTrackingButton", off("showsUserTrackingButton"));
+    if simulator {
+        attributes.insert(11, tracking);
+        attributes.insert(5, pitch);
+    } else {
+        attributes.extend([pitch, tracking]);
+    }
+    Ok(attributes)
 }
 
 /// The number that Metal gives a format of pixels.

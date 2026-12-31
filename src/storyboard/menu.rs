@@ -19,6 +19,25 @@ pub(super) fn of(button: &Element) -> Option<&Element> {
     keyed(button, "menu", "menu")
 }
 
+/// UIKit uses the selected command as the title when it instantiates the control.
+pub(super) fn selected_title(graph: &mut Graph, button: &Element) -> Result<Option<usize>, String> {
+    if !graph.context.simulator_layout()
+        || button.attribute("changesSelectionAsPrimaryAction") != Some("YES")
+    {
+        return Ok(None);
+    }
+    let Some(command) = of(button)
+        .into_iter()
+        .flat_map(children)
+        .find(|child| child.name == "command" && child.attribute("menuElementState") == Some("on"))
+    else {
+        return Ok(None);
+    };
+    text_of(command, "title")?
+        .map(|title| graph.text(command, "title", &title))
+        .transpose()
+}
+
 /// Refuse the menus of a scene or a xib that `ibtool` refuses, and an action that goes to
 /// something that is not there. The nib does not say where an action goes: UIKit sends it
 /// to the first object that answers to it.
@@ -155,33 +174,58 @@ pub(super) fn object(graph: &mut Graph, menu: &Element, button: &Element) -> Res
             name => Err(format!("a <{name}> in a <menu> is not supported yet")),
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let list = graph.push("NSMutableArray", inlined(&held), false);
-    let preferences = graph.push(
-        "UIMenuDisplayPreferences",
-        vec![(
-            "maximumNumberOfTitleLines",
-            Value::Eight(i64::MAX.to_le_bytes()),
-        )],
-        false,
-    );
-    let automatic = || Value::Eight((-1_i64).to_le_bytes());
-    let object = graph.push(
-        "UIMenu",
-        vec![
-            ("title", at(title)),
-            ("accessibilityIdentifier", accessibility),
-            ("preferredDisplayMode", Value::Small(0)),
-            ("identifier", at(identifier)),
-            ("options", Value::Small(options)),
-            ("preferredElementSize", automatic()),
-            ("resolvedElementSize", automatic()),
-            ("children", at(list)),
-            ("displayPreferences", at(preferences)),
-        ],
-        false,
-    );
-    graph.ids.insert(id.to_string(), object);
-    graph.contents.insert(object, held);
+    // The simulator archives an immutable menu on the control. Its
+    // mutable counterpart owns the command objects used by connections.
+    let build = |graph: &mut Graph, class, items: &[usize]| {
+        let list = if class == "NSArray" {
+            graph.collection(class, items)
+        } else {
+            graph.push(class, inlined(items), false)
+        };
+        let preferences = graph.push(
+            "UIMenuDisplayPreferences",
+            vec![(
+                "maximumNumberOfTitleLines",
+                Value::Eight(i64::MAX.to_le_bytes()),
+            )],
+            false,
+        );
+        let automatic = || Value::Eight((-1_i64).to_le_bytes());
+        graph.push(
+            "UIMenu",
+            vec![
+                ("title", at(title)),
+                ("accessibilityIdentifier", accessibility.clone()),
+                ("preferredDisplayMode", Value::Small(0)),
+                ("identifier", at(identifier)),
+                ("options", Value::Small(options)),
+                ("preferredElementSize", automatic()),
+                ("resolvedElementSize", automatic()),
+                ("children", at(list)),
+                ("displayPreferences", at(preferences)),
+            ],
+            false,
+        )
+    };
+    let (object, listed, items) = if graph.context.simulator_layout() {
+        let object = build(graph, "NSArray", &held);
+        if menu.is_for("menu") && button.attribute("changesSelectionAsPrimaryAction") == Some("YES")
+        {
+            graph.objects[object]
+                .attributes
+                .push(("automaticSelection", Value::Empty));
+        }
+        let items = children(menu)
+            .iter()
+            .map(|child| Ok(graph.ids[id_of(child)?]))
+            .collect::<Result<Vec<_>, String>>()?;
+        (object, build(graph, "NSMutableArray", &items), items)
+    } else {
+        let object = build(graph, "NSMutableArray", &held);
+        (object, object, held)
+    };
+    graph.ids.insert(id.to_string(), listed);
+    graph.contents.insert(listed, items);
     Ok(object)
 }
 
@@ -245,7 +289,16 @@ fn command(graph: &mut Graph, command: &Element, is_in_bar: bool) -> Result<usiz
         (true, "", None) => format!(".unimplementedUICommandAction-{id}"),
         _ => selector.to_string(),
     };
-    attributes.push(("action", at(graph.string(&action))));
+    let action = ("action", at(graph.string(&action)));
+    if graph.context.simulator_layout()
+        && attributes
+            .last()
+            .is_some_and(|(key, _)| *key == "discoverabilityTitle")
+    {
+        attributes.insert(attributes.len() - 1, action);
+    } else {
+        attributes.push(action);
+    }
     let made_up = (!is_in_bar).then(|| format!("com.apple.command-tag.ib.{id}"));
     if let Some(tag) = tag.or(made_up) {
         attributes.push(("propertyList", at(graph.string(&tag))));
@@ -255,13 +308,22 @@ fn command(graph: &mut Graph, command: &Element, is_in_bar: bool) -> Result<usiz
         &[("disabled", 1), ("destructive", 1 << 1), ("hidden", 1 << 2)],
     )?;
     if looks != 0 {
-        let looks = graph.add("NSNumber", vec![("NS.intval", Value::Small(looks))]);
-        attributes.push(("attributes", at(looks)));
+        let value = if graph.context.simulator_layout() {
+            Value::Small(looks)
+        } else {
+            at(graph.add("NSNumber", vec![("NS.intval", Value::Small(looks))]))
+        };
+        attributes.push(("attributes", value));
     }
     let state = super::choice(command, "menuElementState", &["off", "on", "mixed"])?;
     attributes.extend(state.map(|state| ("states", state)));
     let object = graph.push("UICommand", attributes, false);
-    graph.ids.insert(id.to_string(), object);
+    let listed = if graph.context.simulator_layout() {
+        graph.push("UICommand", graph.objects[object].attributes.clone(), false)
+    } else {
+        object
+    };
+    graph.ids.insert(id.to_string(), listed);
     Ok(object)
 }
 

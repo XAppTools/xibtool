@@ -111,14 +111,29 @@ pub(super) fn attributes(
             graph.add("UIBlurEffect", blur_values(keys, blur))
         }
     };
-    let content = content_view(element).map(id_of).transpose()?;
+    let content = match content_view(element) {
+        Some(view) => at(graph.ids[id_of(view)?]),
+        None if graph.context.simulator_layout() => {
+            let (_, _, width, height) = graph.context.frame_of(element);
+            let attributes = vec![
+                ("UIBounds", super::rect(0.0, 0.0, width, height)),
+                ("UICenter", super::point(width / 2.0, height / 2.0)),
+                ("UIDeepDrawRect", Value::Empty),
+                ("UIOpaque", Value::Empty),
+                ("UIAutoresizeSubviews", Value::Empty),
+                ("UIAutoresizingMask", Value::Small(2 | 16)),
+                ("UIShouldNotAdaptToMaterials", Value::Empty),
+                ("UIViewSemanticContentAttribute", Value::Small(0)),
+                ("UIViewLargeContentStoredProperties", Value::Nil),
+            ];
+            at(graph.push("_UIVisualEffectContentView", attributes, false))
+        }
+        None => Value::Nil,
+    };
     attributes.extend([
         ("UIVisualEffectViewEffect", at(effect)),
         ("UIVisualEffectViewGroupName", Value::Nil),
-        (
-            "UIVisualEffectViewContentView",
-            content.map_or(Value::Nil, |id| at(graph.ids[id])),
-        ),
+        ("UIVisualEffectViewContentView", content),
     ]);
     Ok(())
 }

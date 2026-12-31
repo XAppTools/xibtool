@@ -1,7 +1,7 @@
 use std::{fs, path::Path, process::Command};
 
 fn tool() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_xapp-ibtool"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xibtool"));
     command.args([
         "--errors",
         "--warnings",
@@ -104,4 +104,32 @@ fn directory_compile_and_invalid_link() {
     fs::write(input.join("Start.nib"), b"broken").unwrap();
     assert!(!link().status.success());
     assert!(!output.exists());
+}
+
+#[test]
+fn rejects_broken_tables_before_publishing() {
+    let dir = tempfile::tempdir().unwrap();
+    compile(
+        Path::new("tests/fixtures/Navigation.storyboard"),
+        dir.path(),
+    );
+    let pkg = dir.path().join("Navigation.storyboardc");
+    let nib = pkg.join("Start.nib");
+    let original = fs::read(&nib).unwrap();
+    let offset = |i| u32::from_le_bytes(original[i..i + 4].try_into().unwrap()) as usize;
+    for (i, bad) in [
+        (50, 255),
+        (offset(30), 255),
+        (offset(38), 255),
+        (offset(46), 128),
+    ] {
+        let mut bytes = original.clone();
+        bytes[i] = bad;
+        fs::write(&nib, bytes).unwrap();
+        let out = dir.path().join("App");
+        let result = tool().arg("--link").arg(&out).arg(&pkg).output().unwrap();
+        assert!(!result.status.success(), "offset {i}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("Start.nib"));
+        assert!(!out.exists());
+    }
 }

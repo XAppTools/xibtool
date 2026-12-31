@@ -1,0 +1,30 @@
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" targetRuntime="iOS.CocoaTouch" useAutolayout="YES" useTraitCollections="YES">
+  <objects>
+    <placeholder placeholderIdentifier="IBFilesOwner" id="-1"/>
+    <view contentMode="scaleToFill" translatesAutoresizingMaskIntoConstraints="NO" id="root2">
+      <rect key="frame" x="0" y="0" width="260" height="120"/>
+      <color key="backgroundColor" red="0.2" green="0.4" blue="0.8" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+      <subviews>
+        <label id="title" text="Demo" textAlignment="natural">
+          <rect key="frame" x="0" y="0" width="100" height="40"/>
+          <variation key="widthClass=compact" numberOfLines="3" alpha="0.5" clipsSubviews="YES"
+              textAlignment="right" contentMode="scaleAspectFit" userInteractionEnabled="NO"
+              autoresizesSubviews="NO" multipleTouchEnabled="YES" clearsContextBeforeDrawing="NO">
+            <directionalEdgeInsets key="directionalLayoutMargins" top="1" leading="2" bottom="3" trailing="4"/>
+          </variation>
+        </label>
+        <imageView id="art" image="Day">
+          <rect key="frame" x="0" y="40" width="30" height="30"/>
+          <variation key="userInterfaceStyle=dark" highlighted="YES">
+            <imageReference key="highlightedImage" image="moon" catalog="system"/>
+          </variation>
+        </imageView>
+      </subviews>
+      <constraints>
+        <constraint firstItem="title" firstAttribute="width" constant="100" priority="750" id="width">
+          <variation key="widthClass=compact" priority="500" constant="80"/>
+        </constraint>
+      </constraints>
+    </view>
+  </objects>
+</document>

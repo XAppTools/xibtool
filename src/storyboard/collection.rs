@@ -131,7 +131,7 @@ pub(super) fn attributes(
     let known = [&VIEW_PARTS[..], &LAYOUTS, &["cells"]].concat();
     let keys = [&BARS.map(|(key, _)| key)[..], &["backgroundView"]].concat();
     refuse_others(element, &known, &keys)?;
-    scroll::attributes(graph, element, attributes)?;
+    scroll::attributes(graph, element, attributes, None)?;
 
     let layout = layout_of(element).ok_or("a collection view has no layout")?;
     let object = graph.ids[id_of(layout)?];

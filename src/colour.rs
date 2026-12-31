@@ -70,7 +70,7 @@ pub fn read_unmatched_resource(element: &Element, place: Place) -> Result<Colour
         Place::Attributes => Place::Xib,
         place => place,
     };
-    let colour = read(element, place, false)?;
+    let colour = read(element, place, false, false)?;
     let space = element.attribute("colorSpace");
     let is_grey = matches!(space, Some("deviceWhite" | "calibratedWhite"));
     let again = match colour.components {
@@ -92,7 +92,12 @@ pub fn read_unmatched_resource(element: &Element, place: Place) -> Result<Colour
 /// In a document from before Xcode 8, which is not `colorMatched`, `ibtool` converts it to
 /// the calibrated RGB of macOS. The nib then says that the numbers are sRGB, so the app shows a
 /// slightly different colour.
-pub fn read(element: &Element, place: Place, is_matched: bool) -> Result<Colour, String> {
+pub fn read(
+    element: &Element,
+    place: Place,
+    is_matched: bool,
+    simulator: bool,
+) -> Result<Colour, String> {
     let is = |name, value| element.attribute(name) == Some(value);
     if is("colorSpace", "catalog") && is("catalog", "System") && is("name", "textColor") {
         // The colour of texts on macOS. The other colours of macOS can change with the Mac.
@@ -163,7 +168,7 @@ pub fn read(element: &Element, place: Place, is_matched: bool) -> Result<Colour,
         "custom genericGamma22GrayColorSpace" => Components::Grey(white()?),
         "deviceWhite" => {
             let white = white()?;
-            Components::Grey(if is_packed(&[white], alpha) {
+            Components::Grey(if !simulator && is_packed(&[white], alpha) {
                 f64::from(white as f32)
             } else {
                 white
@@ -204,7 +209,12 @@ fn calibrated(space: &str, rgb: [f64; 3], white: f64) -> Option<[f64; 3]> {
 }
 
 /// The red, green, blue and alpha of the colour a `<color>` element describes, in sRGB.
-pub fn read_parts(element: &Element, place: Place, is_matched: bool) -> Result<[f64; 4], String> {
+pub fn read_parts(
+    element: &Element,
+    place: Place,
+    is_matched: bool,
+    simulator: bool,
+) -> Result<[f64; 4], String> {
     let space = element.attribute("colorSpace");
     let mut element = element.clone();
     if space == Some("deviceRGB") {
@@ -213,7 +223,15 @@ pub fn read_parts(element: &Element, place: Place, is_matched: bool) -> Result<[
         let srgb = srgb.map(|(name, value)| (name.to_string(), value.to_string()));
         element.attributes.extend(srgb);
     }
-    let mut colour = read(&element, place, is_matched)?;
+    let mut colour = read(&element, place, is_matched, simulator)?;
+    if simulator {
+        // Metal archives the extended components without clipping them to sRGB.
+        let [r, g, b] = match colour.components {
+            Components::Grey(white) => [white; 3],
+            Components::Rgb(rgb) => rgb,
+        };
+        return Ok([r, g, b, colour.alpha]);
+    }
     if let (Some("custom" | "deviceWhite"), Components::Grey(white)) =
         (space, &mut colour.components)
     {
@@ -254,14 +272,21 @@ fn is_packed(components: &[f64], alpha: f64) -> bool {
 
 /// What `ibtool` gives a system colour: its look in light mode. It has a table of them, and
 /// does not read the values in the document. This is the table of Xcode 27.2.
-pub fn system(name: &str) -> Option<Colour> {
+pub fn system(name: &str, simulator: bool) -> Option<Colour> {
     let grey = |white, alpha| Colour {
         components: Components::Grey(white),
         alpha,
     };
+    let component = |value| {
+        if simulator {
+            value
+        } else {
+            significant(value, 10)
+        }
+    };
     let rgb = |components: [u8; 3], alpha| Colour {
-        components: Components::Rgb(components.map(|c| significant(f64::from(c) / 255.0, 10))),
-        alpha: significant(alpha, 10),
+        components: Components::Rgb(components.map(|c| component(f64::from(c) / 255.0))),
+        alpha: component(alpha),
     };
     Some(match name {
         "darkTextColor" | "labelColor" => grey(0.0, 1.0),

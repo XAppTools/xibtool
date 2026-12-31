@@ -50,6 +50,18 @@ pub(super) fn described_colour(graph: &mut Graph, name: ColourName, colour: &Col
             }
             return index;
         }
+        if !is_known && graph.context.simulator_layout() {
+            // Simulator conversion changes the fallback red and blue by a few ULPs.
+            let fallback = Colour {
+                components: colour::Components::Rgb([
+                    0.32900003_f32 as f64,
+                    0.324_f32 as f64,
+                    0.4780001_f32 as f64,
+                ]),
+                ..colour::UNKNOWN
+            };
+            return colour_object(graph, names, &fallback);
+        }
     }
     colour_object(graph, names, colour)
 }
@@ -90,7 +102,9 @@ pub(super) fn read_colour<'a>(
     if is_in_text && is_matched && is_named(colour) && !graph.context.is_xib() {
         described.1 = colour::UNKNOWN;
     }
-    if key == "backgroundColor" && table::says_its_own_background(element, described) {
+    if key == "backgroundColor"
+        && table::says_its_own_background(element, described, graph.context.simulator_layout())
+    {
         return Ok(None);
     }
     Ok(Some(described))
@@ -149,7 +163,13 @@ pub(super) fn colour_parts(
         Some(name) => (in_resources(graph, name)?, Place::Resources),
         None => (described, place),
     };
-    colour::read_parts(described, place, graph.context.is_colour_matched).map(Some)
+    colour::read_parts(
+        described,
+        place,
+        graph.context.is_colour_matched,
+        graph.context.simulator_layout(),
+    )
+    .map(Some)
 }
 
 /// The colour of an asset catalogue, as the document has it.
@@ -224,7 +244,7 @@ pub(super) fn describe_colour<'a>(
         let name = background
             .filter(|_| name == SYSTEM_BACKGROUND)
             .unwrap_or(name);
-        let colour = colour::system(name)
+        let colour = colour::system(name, graph.context.simulator_layout())
             .ok_or_else(|| format!("the system colour {name} is not one this version knows"))?;
         return Ok((ColourName::System(name), colour));
     }
@@ -240,10 +260,15 @@ pub(super) fn describe_colour<'a>(
             let colour = colour::read_unmatched_resource(described, place)?;
             return Ok((ColourName::None, colour));
         }
-        let colour = colour::read(described, Place::Resources, true)?;
+        let colour = colour::read(
+            described,
+            Place::Resources,
+            true,
+            graph.context.simulator_layout(),
+        )?;
         return Ok((ColourName::Catalogue(name), colour));
     }
-    let mut colour = colour::read(element, place, is_matched)?;
+    let mut colour = colour::read(element, place, is_matched, graph.context.simulator_layout())?;
     let name = match plain_name(&mut colour) {
         Some("whiteColor") => ColourName::System(background.unwrap_or("whiteColor")),
         Some(name) => ColourName::System(name),

@@ -13,6 +13,7 @@ pub(super) fn attributes(
     graph: &Graph,
     element: &Element,
     attributes: &mut Attributes,
+    content_size: Option<Value>,
 ) -> Result<(), String> {
     if element.name == "scrollView" {
         refuse_others(element, &[&VIEW_PARTS[..], &["subviews"]].concat(), &[])?;
@@ -67,6 +68,7 @@ pub(super) fn attributes(
     if element.attribute("bouncesZoom") != Some("NO") {
         attributes.push(("UIBouncesZoom", Value::Empty));
     }
+    attributes.extend(content_size.map(|size| ("UIContentSize", size)));
     for (name, key) in [
         ("alwaysBounceVertical", "UIAlwaysBounceVertical"),
         ("alwaysBounceHorizontal", "UIAlwaysBounceHorizontal"),

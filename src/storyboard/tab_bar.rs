@@ -29,17 +29,18 @@ pub(super) fn attributes(
         (_, items) => graph.collection("NSArray", items),
     };
     attributes.push(("UIItems", at(items)));
-    if let Some(selected) = element.attribute("selectedItem") {
+    if let Some(selected) = element.attribute("selectedItem")
+        && !graph.context.simulator_layout()
+    {
         let item = graph.ids.get(selected);
         let item = item.ok_or_else(|| format!("a <tabBar> has no item {selected}"))?;
         attributes.push(("UISelectedItem", at(*item)));
     }
-    for (key, name) in [
-        ("UIBarTintColor", "barTintColor"),
-        ("UISelectedImageTintColor", "selectedImageTintColor"),
-    ] {
-        let colour = colour_of(graph, element, name)?;
-        attributes.extend(colour.map(|colour| (key, at(colour))));
+    let tint = colour_of(graph, element, "barTintColor")?;
+    attributes.extend(tint.map(|colour| ("UIBarTintColor", at(colour))));
+    if !graph.context.simulator_layout() {
+        let selected = colour_of(graph, element, "selectedImageTintColor")?;
+        attributes.extend(selected.map(|colour| ("UISelectedImageTintColor", at(colour))));
     }
     for (key, name) in [
         ("UISelectionIndicatorImage", "selectionIndicatorImage"),
@@ -59,7 +60,16 @@ pub(super) fn attributes(
         ("UITabBarItemSpacing", "itemSpacing"),
     ] {
         let size = number_attribute(element, name)?.filter(|size| *size != 0.0);
-        attributes.extend(size.map(|size| (key, Value::Number(size as f32))));
+        attributes.extend(size.map(|size| {
+            (
+                key,
+                if graph.context.simulator_layout() {
+                    Value::Double(size)
+                } else {
+                    Value::Number(size as f32)
+                },
+            )
+        }));
     }
     attributes.push(("UIBarTranslucence", bar_items::translucence(element)));
     attributes.extend(bar_items::style(element)?.map(|style| ("UIBarStyle", style)));
@@ -97,7 +107,9 @@ pub(super) fn item(
             let title = graph.text(controller, "title", &title)?;
             attributes.push(("UITitle", at(title)));
         }
-        attributes.push(("UISpringLoaded", Value::Empty));
+        if !graph.context.simulator_layout() {
+            attributes.push(("UISpringLoaded", Value::Empty));
+        }
         return Ok(Some(graph.add("UITabBarItem", attributes)));
     };
     declared_item(graph, element).map(Some)
@@ -145,7 +157,16 @@ pub(super) fn declared_item(graph: &mut Graph, element: &Element) -> Result<usiz
     let colour = colour_of(graph, element, "badgeColor")?;
     attributes.extend(colour.map(|colour| ("UIBadgeColor", at(colour))));
     attributes.extend(image(graph, "UIImage", "image")?);
-    attributes.extend(image(graph, "UISelectedTemplateImage", "selectedImage")?);
+    if let Some(mut selected) = image_of(graph, element, "selectedImage")? {
+        if graph.context.simulator_layout() && element.attribute("selectedImage").is_some() {
+            selected = graph.push(
+                "UIImageNibPlaceholder",
+                graph.objects[selected].attributes.clone(),
+                false,
+            );
+        }
+        attributes.push(("UISelectedTemplateImage", at(selected)));
+    }
     bar_items::small_images(graph, element, &mut attributes)?;
     let offset = bar_items::title_offset(graph, element)?;
     attributes.extend(offset.map(|offset| ("UITitlePositionAdjustment", at(offset))));

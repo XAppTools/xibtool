@@ -52,6 +52,8 @@ pub(super) struct Graph<'a> {
     pub(super) images: Vec<(Look, usize)>,
     /// The short texts of the text views, which are one object for each text.
     pub(super) short_texts: BTreeMap<String, usize>,
+    /// Fixed sizes the simulator installs on a child after visiting the parent.
+    pub(super) child_sizes: BTreeMap<usize, Vec<usize>>,
     /// What changes with the size class, by the view or the constraint.
     pub(super) changes: BTreeMap<usize, Vec<variation::Change>>,
     /// What each view holds, which decides the order of the changes.
@@ -84,6 +86,7 @@ impl<'a> Graph<'a> {
             paragraphs: Vec::new(),
             images: Vec::new(),
             short_texts: BTreeMap::new(),
+            child_sizes: BTreeMap::new(),
             changes: BTreeMap::new(),
             held: BTreeMap::new(),
             listed_guides: BTreeMap::new(),
@@ -125,7 +128,10 @@ impl<'a> Graph<'a> {
             "UIFont",
             "UIFontDescriptor",
         ];
-        if SHARED.contains(&class) || (class == "NSArray" && attributes.len() == 1) {
+        if SHARED.contains(&class)
+            || (class == "NSArray" && attributes.len() == 1)
+            || (class == "WKWebsiteDataStore" && self.context.simulator_layout())
+        {
             let equal = |node: &Node| {
                 node.is_shared && node.class == class && node.attributes == attributes
             };
@@ -164,13 +170,20 @@ impl<'a> Graph<'a> {
         text: &str,
     ) -> Result<usize, String> {
         if !self.context.is_base || text.is_empty() {
+            let text = self.context.translated(owner, property, text)?;
+            if self.context.simulator_layout() && owner.name == "textField" && property == "text" {
+                return Ok(text::mutable_string(self, text));
+            }
             return Ok(self.string(text));
         }
-        let key = format!("{}.{property}", id_of(owner)?);
+        let id = id_of(owner)?;
+        let key = format!("{id}.{property}");
         if let Some(strings) = self.context.strings {
             let mut strings = strings.borrow_mut();
             if strings
-                .entry(key.clone())
+                .entry(id.to_owned())
+                .or_default()
+                .entry(property.to_owned())
                 .or_insert_with(|| text.to_owned())
                 != text
             {
@@ -275,6 +288,61 @@ impl<'a> Graph<'a> {
         objects
     }
 
+    // Xcode 26 uses local encoding for simple Foundation and UIKit
+    // graphs. Check the original UIKit class behind each class swapper.
+    fn can_encode_locally(&self) -> bool {
+        self.objects.iter().all(|node| match node.class.as_str() {
+            "UIClassSwapper" => node.attributes.iter().all(|(key, value)| match *key {
+                "UIRestorationIdentifier" | "UIKeyEdgesForExtendedLayout" => false,
+                "UIOriginalClassName" => {
+                    let Value::Integer(index) = value else {
+                        return false;
+                    };
+                    let class = &self.objects[*index as usize];
+                    class.attributes.iter().any(|(key, value)| {
+                        let Value::Bytes(bytes) = value else {
+                            return false;
+                        };
+                        *key == "NS.bytes"
+                            && matches!(
+                                bytes.as_slice(),
+                                b"UIViewController"
+                                    | b"NSLayoutConstraint"
+                                    | b"MKLookAroundViewController"
+                            )
+                    })
+                }
+                _ => true,
+            }),
+            "UIView"
+            | "UIViewController"
+            | "UIColor"
+            | "UIImageNibPlaceholder"
+            | "UILayoutGuide"
+            | "UINibKeyValuePair"
+            | "UIProxyObject"
+            | "UIRuntimeOutletConnection"
+            | "UITraitCollection"
+            | "NSArray"
+            | "NSDictionary"
+            | "NSLayoutConstraint"
+            | "NSMutableArray"
+            | "NSNumber"
+            | "NSObject"
+            | "NSOrderedSet"
+            | "NSSet"
+            | "NSString"
+            | "NSValue"
+            | "_NSLayoutConstraintConstant"
+            | "_UITraitStorageList"
+            | "_UIAttributeTraitStorage"
+            | "_UIAttributeTraitStorageRecord"
+            | "_UIRelationshipTraitStorage"
+            | "_UIRelationshipTraitStorageRecord" => true,
+            _ => false,
+        })
+    }
+
     /// Fill in the root with the lists it points at, and build the nib.
     pub(super) fn finish(
         mut self,
@@ -328,8 +396,35 @@ impl<'a> Graph<'a> {
                 ("IBUINibLNEVersionKey", Value::Small(1)),
             ],
         );
-        if self.context.versioned {
+        if self.context.versioned || self.context.encoding != Encoding::Legacy {
+            // The Xcode 26 hybrid encoder uses the legacy layout for control
+            // and legacy layout-guide graphs. Xcode 27 exposes both encoders.
+            let lne = match self.context.encoding {
+                Encoding::Toolchain | Encoding::Legacy => true,
+                Encoding::Simulator => false,
+                Encoding::Hybrid => self.can_encode_locally(),
+            };
+            if !lne {
+                self.objects[0].attributes.pop();
+            } else if self.context.encoding == Encoding::Hybrid {
+                // Only now is the graph complete enough to select the local
+                // encoder. Its system palette uses ten significant digits.
+                for node in &mut self.objects {
+                    if node.class == "UIColor"
+                        && matches!(node.attributes.first(), Some(("UISystemColorName", _)))
+                    {
+                        for (_, value) in &mut node.attributes {
+                            if let Value::Double(component) = value {
+                                *component = colour::significant(*component, 10);
+                            }
+                        }
+                    }
+                }
+            }
             let mut nib = self.nib();
+            if !lne {
+                nib.trailer.clear();
+            }
             nib.order_keys();
             return Ok(nib);
         }

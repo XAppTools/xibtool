@@ -92,11 +92,49 @@ pub(super) fn drawn(control: &Element, segments: &[usize]) -> Result<Vec<usize>,
     Ok(drawn)
 }
 
+/// UIKit archives a background view and two nested, tagged segment containers
+/// in simulator mode. UISegments still references the original segments.
+pub(super) fn segment_views(
+    graph: &mut Graph,
+    (_, _, width, height): super::Frame,
+    segments: &[usize],
+) -> Vec<usize> {
+    let mut view = |tag: Option<i64>, children: &[usize]| {
+        let mut attrs = vec![
+            ("UIBounds", rect(0., 0., width, height)),
+            ("UICenter", point(width / 2., height / 2.)),
+        ];
+        if !children.is_empty() {
+            attrs.push((
+                "UISubviews",
+                at(graph.collection("NSMutableArray", children)),
+            ));
+        }
+        attrs.extend([("UIDeepDrawRect", Value::Empty), ("UIOpaque", Value::Empty)]);
+        if let Some(tag) = tag {
+            attrs.push(("UITag", number(tag)));
+        }
+        attrs.extend([
+            ("UIAutoresizeSubviews", Value::Empty),
+            ("UIAutoresizingMask", Value::Small(18)),
+            ("UIViewSemanticContentAttribute", Value::Small(0)),
+            ("UIViewLargeContentStoredProperties", Value::Nil),
+        ]);
+        graph.add("UIView", attrs)
+    };
+    let background = view(None, &[]);
+    let inner = view(Some(-2032), segments);
+    let outer = view(Some(-2031), &[inner]);
+    vec![background, outer]
+}
+
 pub(super) fn segmented_control(settings: &mut Settings) -> Result<(), String> {
     settings.flag(("momentary", "YES"), "UIMomentary", true);
     let segments = settings.segments;
-    let segments = settings.graph.collection("NSMutableArray", segments);
-    settings.push("UISegments", at(segments));
+    if !segments.is_empty() || !settings.graph.context.simulator_layout() {
+        let segments = settings.graph.collection("NSMutableArray", segments);
+        settings.push("UISegments", at(segments));
+    }
     settings.flag(
         ("apportionsSegmentWidthsByContent", "YES"),
         "UIUseProportionalWidthSegments",
@@ -174,8 +212,14 @@ pub(super) fn date_picker(settings: &mut Settings) -> Result<(), String> {
             settings.extend(key, date.map(at));
         }
     }
-    // A new date picker goes by one minute. One that has only days has none.
-    let minutes = if mode == Some(1) { 0 } else { minutes };
+    // The simulator supplies the default interval even for date-only pickers.
+    let minutes = if settings.graph.context.simulator_layout() {
+        minutes.max(1)
+    } else if mode == Some(1) {
+        0
+    } else {
+        minutes
+    };
     if minutes != 1 {
         settings.push("UIMinuteInterval", number(minutes.into()));
     }
@@ -209,10 +253,18 @@ pub(super) fn color_well(settings: &mut Settings) -> Result<(), String> {
         true => Value::Flag,
         false => Value::Empty,
     };
-    settings.push("UIColorWellSupportsAlpha", supports_alpha);
     let title = text_of(settings.element, "title")?;
     let title = title.map_or(Value::Nil, |title| at(settings.graph.string(&title)));
-    settings.push("UIColorWellTitle", title);
+    let mut fields = [
+        ("UIColorWellSupportsAlpha", supports_alpha),
+        ("UIColorWellTitle", title),
+    ];
+    if settings.graph.context.simulator_layout() {
+        fields.reverse();
+    }
+    for (key, value) in fields {
+        settings.push(key, value);
+    }
     Ok(())
 }
 
@@ -237,9 +289,10 @@ pub(super) fn paste_control(settings: &mut Settings) -> Result<(), String> {
         {
             0
         }
+        None if context.simulator_layout() => 2,
         None => -2,
     };
-    let configuration = vec![
+    let mut configuration = vec![
         (
             "UIPasteControlConfigurationDisplayMode",
             mode.unwrap_or(Value::Small(0)),
@@ -247,12 +300,17 @@ pub(super) fn paste_control(settings: &mut Settings) -> Result<(), String> {
         ("UIPasteControlConfigurationCornerStyle", number(style)),
         ("UIPasteControlConfigurationBaseBackgroundColor", Value::Nil),
         ("UIPasteControlConfigurationBaseForegroundColor", Value::Nil),
-        ("UIPasteControlConfigurationImagePlacement", Value::Small(2)),
-        (
-            "UIPasteControlConfigurationCornerRadius",
-            Value::Number(0.0),
-        ),
     ];
+    if !context.simulator_layout() {
+        configuration.push(("UIPasteControlConfigurationImagePlacement", Value::Small(2)));
+    }
+    configuration.push((
+        "UIPasteControlConfigurationCornerRadius",
+        Value::Number(0.0),
+    ));
+    if context.simulator_layout() {
+        configuration[2..].reverse();
+    }
     let class = "_UIImmutablePasteControlConfiguration";
     let configuration = settings.graph.add(class, configuration);
     settings.push("UIPasteControlConfiguration", at(configuration));

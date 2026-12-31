@@ -1,4 +1,111 @@
 // Adapted from Paron, MIT. See LICENSE-Paron.
+use anyhow::{Result, bail, ensure};
+use std::io::{self, Read};
+
+/// Check all four NIBArchive tables before the linker publishes a package.
+/// Never allocate a buffer based on an untrusted table count or field size.
+pub fn validate(reader: &mut impl Read) -> Result<()> {
+    fn var(input: &mut impl Read) -> Result<u32> {
+        let mut result = 0;
+        for shift in (0..35).step_by(7) {
+            let mut byte = [0];
+            input.read_exact(&mut byte)?;
+            let payload = u32::from(byte[0] & 127);
+            ensure!(shift != 28 || payload < 16, "NIB integer overflow");
+            result |= payload << shift;
+            if byte[0] & 128 != 0 {
+                return Ok(result);
+            }
+        }
+        bail!("Unterminated NIB integer")
+    }
+    fn skip(input: &mut impl Read, len: u64) -> Result<()> {
+        ensure!(
+            io::copy(&mut input.take(len), &mut io::sink())? == len,
+            "Truncated NIB field"
+        );
+        Ok(())
+    }
+    let mut header = [0; 50];
+    reader.read_exact(&mut header)?;
+    let word = |i| u32::from_le_bytes(header[i..i + 4].try_into().unwrap());
+    let [objects, keys, values, classes] = [18, 26, 34, 42].map(word);
+    let offsets = [22, 30, 38, 46].map(word);
+    ensure!(
+        header.starts_with(b"NIBArchive")
+            && word(10) == 1
+            && offsets[0] == 50
+            && offsets.windows(2).all(|pair| pair[0] < pair[1])
+            && objects > 0
+            && classes > 0,
+        "Invalid NIB header"
+    );
+    let [a, b, c, d] = offsets;
+    let mut table = reader.take(u64::from(b - a));
+    for _ in 0..objects {
+        ensure!(var(&mut table)? < classes, "Invalid NIB class index");
+        let first = var(&mut table)?;
+        let count = var(&mut table)?;
+        ensure!(
+            first <= values && count <= values - first,
+            "Invalid NIB value range"
+        );
+    }
+    ensure!(table.limit() == 0, "NIB object table length mismatch");
+    let mut table = reader.take(u64::from(c - b));
+    for _ in 0..keys {
+        let len = var(&mut table)?;
+        skip(&mut table, len.into())?;
+    }
+    ensure!(table.limit() == 0, "NIB key table length mismatch");
+    let mut table = reader.take(u64::from(d - c));
+    for _ in 0..values {
+        ensure!(var(&mut table)? < keys, "Invalid NIB key index");
+        let mut tag = [0];
+        table.read_exact(&mut tag)?;
+        let size = match tag[0] {
+            0 => 1,
+            1 => 2,
+            2 | 6 => 4,
+            3 | 7 => 8,
+            4 | 5 | 9 => 0,
+            8 => var(&mut table)?,
+            10 => {
+                let mut index = [0; 4];
+                table.read_exact(&mut index)?;
+                ensure!(
+                    u32::from_le_bytes(index) < objects,
+                    "Invalid NIB object reference"
+                );
+                continue;
+            }
+            other => bail!("Unknown NIB type {other}"),
+        };
+        if size != 0 {
+            skip(&mut table, size.into())?;
+        }
+    }
+    ensure!(table.limit() == 0, "NIB value table length mismatch");
+    for _ in 0..classes {
+        let length = var(reader)?;
+        ensure!(length > 1, "Empty NIB class name");
+        let parents = var(reader)?;
+        for _ in 0..parents {
+            let mut parent = [0; 4];
+            reader.read_exact(&mut parent)?;
+            ensure!(
+                u32::from_le_bytes(parent) < classes,
+                "Invalid NIB fallback class"
+            );
+        }
+        skip(reader, u64::from(length - 1))?;
+        let mut nul = [0];
+        reader.read_exact(&mut nul)?;
+        ensure!(nul[0] == 0, "Unterminated NIB class name");
+    }
+    Ok(())
+}
+
 /// One object: its class, and the run of values that describe it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Object {
@@ -184,20 +291,24 @@ fn write_attribute(out: &mut Vec<u8>, attribute: &Attribute) {
     }
 }
 
-// Reproduce the UIKit key table for the fixed, short ASCII property names.
-fn key_order(keys: Vec<&str>) -> Vec<&str> {
+/// NIB key tables grow after insertion. Storyboard dictionaries grow
+/// usually grow before insertion at capacity. If the insertion fills
+/// the last free bucket, it participates in the rehash instead.
+pub(crate) fn key_order(keys: Vec<&str>, dictionary: bool) -> Vec<&str> {
     fn place<'a>(table: &mut [Option<&'a str>], key: &'a str) {
-        let mut h = key.len() as u64;
-        let (chunks, rest) = key.as_bytes().as_chunks::<4>();
-        for b in chunks {
-            h = h.wrapping_mul(67503105).wrapping_add(
-                b[0] as u64 * 16974593 + b[1] as u64 * 66049 + b[2] as u64 * 257 + b[3] as u64,
-            );
+        let mut h = key.encode_utf16().count() as u64;
+        let length = h;
+        let mut units = key.encode_utf16();
+        for _ in 0..length / 4 {
+            h = h.wrapping_mul(67503105);
+            for weight in [16974593, 66049, 257, 1] {
+                h = h.wrapping_add(u64::from(units.next().unwrap()) * weight);
+            }
         }
-        for &b in rest {
-            h = h.wrapping_mul(257).wrapping_add(b as u64);
+        for unit in units {
+            h = h.wrapping_mul(257).wrapping_add(unit.into());
         }
-        let mut i = h.wrapping_add(h << (key.len() & 31)) as usize % table.len();
+        let mut i = h.wrapping_add(h << (length & 31)) as usize % table.len();
         while table[i].is_some() {
             i = (i + 1) % table.len();
         }
@@ -221,8 +332,11 @@ fn key_order(keys: Vec<&str>) -> Vec<&str> {
     ]
     .into_iter();
     for (i, key) in keys.into_iter().enumerate() {
-        place(&mut table, key);
-        if i > limit || i + 1 == table.len() {
+        let insert_first = !dictionary || i + 1 == table.len();
+        if insert_first {
+            place(&mut table, key);
+        }
+        if (dictionary && i == limit) || (!dictionary && (i > limit || i + 1 == table.len())) {
             let (size, cap) = sizes.next().unwrap_or((table.len() * 2 + 1, table.len()));
             let mut next = vec![None; size];
             for k in table.into_iter().flatten() {
@@ -230,6 +344,9 @@ fn key_order(keys: Vec<&str>) -> Vec<&str> {
             }
             table = next;
             limit = cap;
+        }
+        if !insert_first {
+            place(&mut table, key);
         }
     }
     table.into_iter().flatten().collect()
@@ -273,7 +390,7 @@ impl Nib {
                 .zip(used)
                 .filter_map(|(key, used)| (!used).then_some(key.as_str())),
         );
-        let order = key_order(keys);
+        let order = key_order(keys, false);
         let map: std::collections::HashMap<_, _> = order
             .iter()
             .enumerate()
