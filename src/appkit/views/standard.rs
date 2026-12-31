@@ -381,13 +381,13 @@ impl Archive {
         let color = if color.attribute("colorSpace") == Some("catalog") {
             self.named_color(node, "color", "controlColor")?
         } else {
-            self.srgb_color(color)?
+            self.component_color(color)?
         };
         fields.insert("NSColor".into(), color);
         Ok(fields)
     }
 
-    fn srgb_color(&mut self, node: Node<'_, '_>) -> Result<Value> {
+    fn component_color(&mut self, node: Node<'_, '_>) -> Result<Value> {
         attributes(
             node,
             &[
@@ -395,57 +395,101 @@ impl Archive {
                 "red",
                 "green",
                 "blue",
+                "white",
                 "alpha",
                 "colorSpace",
                 "customColorSpace",
             ],
         )?;
+        let space = node.attribute("customColorSpace").unwrap_or("");
         ensure!(
             node.attribute("colorSpace") == Some("custom")
-                && node.attribute("customColorSpace") == Some("sRGB")
+                && matches!(space, "sRGB" | "displayP3" | "genericGamma22GrayColorSpace")
                 && !node.children().any(|child| child.is_element()),
-            "Only explicit sRGB and named System AppKit colors are supported"
+            "Unsupported AppKit explicit color space {space}"
+        );
+        let gray = space == "genericGamma22GrayColorSpace";
+        ensure!(
+            if gray {
+                ["red", "green", "blue"]
+                    .iter()
+                    .all(|key| node.attribute(*key).is_none())
+            } else {
+                node.attribute("white").is_none()
+            },
+            "Invalid AppKit color components for {space}"
         );
         let rgb = [
             numeric(node, "red", 0.)?,
             numeric(node, "green", 0.)?,
             numeric(node, "blue", 0.)?,
         ];
+        let white = numeric(node, "white", 0.)?;
         let alpha = numeric(node, "alpha", 1.)?;
         ensure!(
             rgb.iter()
-                .chain(std::iter::once(&alpha))
+                .chain([&white, &alpha])
                 .all(|value| (0. ..=1.).contains(value)),
-            "Invalid AppKit sRGB color component"
+            "Invalid AppKit color component"
         );
-        self.srgb_components(rgb, alpha)
+        self.color_components(space, rgb, white, alpha)
     }
 
     pub(super) fn srgb_components(&mut self, rgb: [f64; 3], alpha: f64) -> Result<Value> {
-        let calibrated = crate::colour::calibrated("custom sRGB", rgb, 0.)
-            .context("Unable to convert AppKit sRGB color to calibrated RGB")?;
-        let mut fallback = format!(
-            "{:.10} {:.10} {:.10}",
-            calibrated[0], calibrated[1], calibrated[2]
-        );
+        self.color_components("sRGB", rgb, 0., alpha)
+    }
+
+    fn color_components(
+        &mut self,
+        space: &str,
+        rgb: [f64; 3],
+        white: f64,
+        alpha: f64,
+    ) -> Result<Value> {
+        let gray = space == "genericGamma22GrayColorSpace";
+        let calibrated = crate::colour::calibrated(&format!("custom {space}"), rgb, white)
+            .context("Unable to convert AppKit color to calibrated components")?;
+        let mut fallback = if gray {
+            format!("{:.10}", calibrated[0])
+        } else {
+            format!(
+                "{:.10} {:.10} {:.10}",
+                calibrated[0], calibrated[1], calibrated[2]
+            )
+        };
         if alpha != 1. {
             fallback.push_str(&format!(" {alpha}"));
         }
         fallback.push('\0');
-        let components = format!("{} {} {} {}", rgb[0], rgb[1], rgb[2], alpha);
-        // The reference NSColorSpace embeds an sRGB profile and sets its
-        // standard space identifier to 7. Use the independent CC0
-        // sRGB-v4 profile from Compact-ICC-Profiles for the actual ICC data.
-        let profile = reference(self.add(Value::Data(include_bytes!("../sRGB-v4.icc").to_vec())));
-        let space = reference(self.object(
-            &["NSColorSpace", "NSObject"],
-            [("NSID", 7u64.into()), ("NSICC", profile)],
-        ));
+        let components = if gray {
+            format!("{white} {alpha}")
+        } else {
+            format!("{} {} {} {}", rgb[0], rgb[1], rgb[2], alpha)
+        };
+        // The captured AppKit standard space identifiers and color models
+        // accompany independent CC0 profiles from Compact-ICC-Profiles.
+        let (key, id, icc): (&str, u64, &[u8]) = match space {
+            "sRGB" => ("NSID", 7, include_bytes!("../sRGB-v4.icc")),
+            "displayP3" => ("NSSpaceID", 12, include_bytes!("../DisplayP3-v4.icc")),
+            "genericGamma22GrayColorSpace" => ("NSID", 9, include_bytes!("../sGrey-v4.icc")),
+            _ => bail!("Unsupported AppKit color space {space}"),
+        };
+        let profile = reference(self.add(Value::Data(icc.to_vec())));
+        let mut fields = dictionary([(key, id.into()), ("NSICC", profile)]);
+        if gray {
+            fields.insert("NSModel".into(), 0u64.into());
+        }
+        let class = self.class(&["NSColorSpace", "NSObject"]);
+        fields.insert("$class".into(), reference(class));
+        let space = reference(self.add(Value::Dictionary(fields)));
         Ok(reference(self.object(
             &["NSColor", "NSObject"],
             [
-                ("NSColorSpace", 1u64.into()),
-                ("NSRGB", Value::Data(fallback.into_bytes())),
+                ("NSColorSpace", if gray { 3u64 } else { 1u64 }.into()),
+                (
+                    if gray { "NSWhite" } else { "NSRGB" },
+                    Value::Data(fallback.into_bytes()),
+                ),
                 ("NSCustomColorSpace", space),
                 ("NSComponents", Value::Data(components.into_bytes())),
                 ("NSLinearExposure", Value::Data(b"1".to_vec())),

@@ -130,10 +130,11 @@ fn controller_upstream(content: Node<'_, '_>, segues: &[Segue<'_>]) -> Option<St
         .children()
         .filter(|n| n.has_tag_name("connections"))
         .flat_map(|n| n.children())
-        .any(|n| n.has_tag_name("outlet"));
+        .any(|n| n.has_tag_name("outlet") || n.has_tag_name("outletCollection"));
     let incoming = content.descendants().any(|n| {
         n.has_tag_name("action") && n.attribute("target") == controller_id
-            || n.has_tag_name("outlet") && n.attribute("destination") == controller_id
+            || (n.has_tag_name("outlet") || n.has_tag_name("outletCollection"))
+                && n.attribute("destination") == controller_id
     });
     (outgoing || incoming).then(|| format!("UpstreamPlaceholder-{}", segues.len() + 1))
 }
@@ -371,7 +372,7 @@ fn view_nib(
         .children()
         .filter(|n| n.has_tag_name("connections"))
         .flat_map(|n| n.children().filter(Node::is_element))
-        .filter(|n| n.has_tag_name("outlet"))
+        .filter(|n| n.has_tag_name("outlet") || n.has_tag_name("outletCollection"))
     {
         archive.connect(
             connection,
@@ -1195,7 +1196,9 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
             .flat_map(|n| n.children().filter(Node::is_element))
         {
             ensure!(
-                connection.has_tag_name("segue") || connection.has_tag_name("outlet"),
+                connection.has_tag_name("segue")
+                    || connection.has_tag_name("outlet")
+                    || connection.has_tag_name("outletCollection"),
                 "Unsupported AppKit controller connection <{}>",
                 connection.tag_name().name()
             );

@@ -300,8 +300,8 @@ impl Archive {
                 }
                 ("collectionView", "color", "primaryBackgroundColor")
                 | ("collectionViewFlowLayout", "size", "itemSize") => (),
-                (kind, "viewLayoutGuide", "safeArea") if is_view(kind) => {
-                    self.allocate_safe_area_guide(element)?
+                (kind, "viewLayoutGuide", "safeArea" | "layoutMargins") if is_view(kind) => {
+                    self.allocate_system_guide(element)?
                 }
                 ("tableView" | "outlineView", "tableColumns", "") => {
                     attributes(element, &[])?;
@@ -713,6 +713,7 @@ impl Archive {
             node,
             &[
                 "title",
+                "identifier",
                 "key",
                 "customClass",
                 "allowsToolTipsWhenApplicationIsInactive",
@@ -849,13 +850,8 @@ impl Archive {
         let mut frame =
             rect(child(node, "rect", "contentRect").context("Missing window contentRect")?)?;
         let screen = rect(child(node, "rect", "screenRect").context("Missing window screenRect")?)?;
-        let controller_window = node
-            .parent()
-            .is_some_and(|parent| parent.has_tag_name("windowController"));
-        if (storyboard_content.is_some() || controller_window || toolbar.is_some())
-            && child(node, "windowPositionMask", "initialPositionMask").is_none()
-        {
-            // Apple centers storyboard windows with the default position mask.
+        if child(node, "windowPositionMask", "initialPositionMask").is_none() {
+            // Apple centers XIB and storyboard windows with the default position mask.
             frame[0] = screen[0] + (screen[2] - frame[2]) / 2.;
             frame[1] = screen[1] + (screen[3] - frame[3]) / 2.;
             flags |= 0x0078_2000;
@@ -909,11 +905,13 @@ impl Archive {
                 "NSWindowIsRestorable",
                 boolean(node, "restorable", true)?.into(),
             ),
-            ("NSUserInterfaceItemIdentifier", reference(0)),
+            (
+                "NSUserInterfaceItemIdentifier",
+                node.attribute("identifier")
+                    .map_or(reference(0), |identifier| self.string(identifier)),
+            ),
         ]);
-        if storyboard_content.is_some() || controller_window || toolbar.is_some() {
-            fields.insert("NSWindowSubtitle".into(), self.string(""));
-        }
+        fields.insert("NSWindowSubtitle".into(), self.string(""));
         if let Some(value) = minimum {
             fields.insert("NSMinSize".into(), value);
         }
@@ -951,6 +949,28 @@ impl Archive {
         self.view_fields(node, parent, index, options)
     }
 
+    fn encoded_view_frame(&mut self, frame: [f64; 4]) -> (&'static str, Value) {
+        if frame[0] == 0. && frame[1] == 0. {
+            ("NSFrameSize", self.string(&size_value(frame[2], frame[3])))
+        } else {
+            ("NSFrame", self.string(&rect_value(frame)))
+        }
+    }
+
+    fn write_view_frame(&mut self, fields: &mut Dictionary, frame: [f64; 4]) {
+        let (key, value) = self.encoded_view_frame(frame);
+        fields.remove("NSFrame");
+        fields.remove("NSFrameSize");
+        fields.insert(key.into(), value);
+    }
+
+    fn update_view_frame(&mut self, index: usize, frame: [f64; 4]) {
+        let (key, value) = self.encoded_view_frame(frame);
+        let fields = self.objects[index].as_dictionary_mut().unwrap();
+        fields.remove("NSFrame");
+        fields.remove("NSFrameSize");
+        fields.insert(key.into(), value);
+    }
     fn view_fields(
         &mut self,
         node: Node<'_, '_>,
@@ -967,14 +987,7 @@ impl Archive {
             fields.insert("NSNextResponder".into(), reference(parent));
             fields.insert("NSSuperview".into(), reference(parent));
         }
-        if frame[0] == 0. && frame[1] == 0. {
-            fields.insert(
-                "NSFrameSize".into(),
-                self.string(&size_value(frame[2], frame[3])),
-            );
-        } else {
-            fields.insert("NSFrame".into(), self.string(&rect_value(frame)));
-        }
+        self.write_view_frame(&mut fields, frame);
         let mut flags = if boolean(node, "autoresizesSubviews", true)? {
             1u32 << 8
         } else {
@@ -1062,7 +1075,7 @@ impl Archive {
                 fields.insert(key.into(), self.string(&size_value(x, y)));
             }
         }
-        self.safe_area_guide(node, &mut fields)?;
+        self.system_guides(node, &mut fields)?;
         if let Some(group) = children(node, "constraints").next() {
             let mut ids = Vec::new();
             for child in group.children().filter(Node::is_element) {
@@ -1078,6 +1091,22 @@ impl Archive {
                 ids.push(self.ids[child.attribute("id").unwrap()]);
             }
             fields.insert("NSSubviews".into(), self.array(&ids, true));
+        }
+        if let Some(identifier) = node.attribute("identifier") {
+            fields.insert("NSReuseIdentifierKey".into(), self.string(identifier));
+        }
+        if let Some(tooltip) = node.attribute("toolTip") {
+            let marker = self.localizable(node, "ibShadowedToolTip", tooltip, options);
+            let file = self.string("NSToolTipHelpKey");
+            let connector = self.object(
+                &["NSIBHelpConnector", "NSObject"],
+                [
+                    ("NSDestination", reference(index)),
+                    ("NSFile", file),
+                    ("NSMarker", marker),
+                ],
+            );
+            self.connections.push(connector);
         }
         self.runtime_attributes(node, index)?;
         self.accessibility_attributes(node, index, options)?;
@@ -1129,8 +1158,11 @@ impl Archive {
                 node.attribute("preferredMaxLayoutWidth").is_none(),
                 "Preferred layout width is unsupported for AppKit buttons"
             );
-            if matches!(cell.attribute("type"), Some("check" | "radio")) {
+            if matches!(cell.attribute("type"), Some("check" | "radio" | "toggle")) {
                 self.choice_button_view_fields(&mut fields);
+                if cell.attribute("type") == Some("toggle") {
+                    fields.insert("NSControlTextAlignment".into(), 1u64.into());
+                }
             } else {
                 fields.insert("NSSubviews".into(), self.array(&[], true));
             }
@@ -1162,21 +1194,31 @@ impl Archive {
         size_class: u64,
         alternate: bool,
     ) -> Result<Value> {
-        let meta = font
-            .and_then(|node| node.attribute("metaFont"))
-            .unwrap_or(if size_class == 1 {
-                "smallSystem"
-            } else {
-                "system"
-            });
-        let (default_size, flags) = match meta {
-            "system" => (13., 1044u64),
-            "smallSystem" => (11., 3100u64),
-            _ => bail!("Unsupported AppKit meta font {meta}"),
+        let named = font.and_then(|node| node.attribute("name"));
+        let explicit_meta = font.and_then(|node| node.attribute("metaFont"));
+        ensure!(
+            named.is_none() || explicit_meta.is_none(),
+            "Conflicting AppKit named and system font"
+        );
+        let meta = explicit_meta.unwrap_or(if size_class == 1 {
+            "smallSystem"
+        } else {
+            "system"
+        });
+        let (font_name, default_size, flags) = if let Some(name) = named {
+            ensure!(!name.is_empty(), "Empty AppKit font name");
+            (name, 13., 16u64)
+        } else {
+            match meta {
+                "system" => (".AppleSystemUIFont", 13., 1044u64),
+                "smallSystem" => (".AppleSystemUIFont", 11., 3100u64),
+                "systemBold" => (".AppleSystemUIFontBold", 13., 2072u64),
+                _ => bail!("Unsupported AppKit meta font {meta}"),
+            }
         };
         let mut size = default_size;
         if let Some(node) = font {
-            attributes(node, &["key", "metaFont", "size"])?;
+            attributes(node, &["key", "metaFont", "name", "size"])?;
             ensure!(
                 !node.children().any(|n| n.is_element()),
                 "Unexpected AppKit font contents"
@@ -1184,7 +1226,7 @@ impl Archive {
             size = numeric(node, "size", default_size)?;
             ensure!(size > 0., "Invalid AppKit font size");
         }
-        let name = self.string(".AppleSystemUIFont");
+        let name = self.string(font_name);
         let flags = if alternate { 16 } else { flags };
         Ok(reference(self.object(
             &["NSFont", "NSObject"],
@@ -1212,6 +1254,9 @@ impl Archive {
     ) -> Result<Dictionary> {
         if matches!(node.attribute("type"), Some("check" | "radio")) {
             return self.choice_button_cell(node, parent, options);
+        }
+        if node.attribute("type") == Some("toggle") {
+            return self.toggle_button_cell(node, parent, options);
         }
         attributes(
             node,
@@ -1412,6 +1457,9 @@ impl Archive {
                 flags |= 1 << bit;
             }
         }
+        if boolean(node, "editable", false)? {
+            flags |= 1;
+        }
         match node.attribute("state").unwrap_or("off") {
             "off" => (),
             "on" => flags |= 1 << 31,
@@ -1440,7 +1488,7 @@ impl Archive {
             "truncatingMiddle" => 5,
             _ => bail!("Unsupported AppKit line break mode"),
         };
-        if mode == 4 {
+        if mode == 2 || mode == 4 {
             flags |= 1 << 6;
         }
         let mut flags2 = (alignment << 26) | (size << 17) | (mode << 9);
@@ -1459,8 +1507,12 @@ impl Archive {
         if draws {
             fields.insert("NSDrawsBackground".into(), true.into());
         }
-        if !keyed_string(node, "placeholderString")?.is_empty() {
-            bail!("AppKit placeholder string archive fields are not yet verified");
+        let placeholder = keyed_string(node, "placeholderString")?;
+        if !placeholder.is_empty() {
+            fields.insert(
+                "NSPlaceholderString".into(),
+                self.localizable(node, "placeholderString", &placeholder, options),
+            );
         }
         Ok(fields)
     }

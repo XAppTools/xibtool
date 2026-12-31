@@ -21,15 +21,18 @@ impl Archive {
                 "verticalStackHuggingPriority",
             ],
         )?;
+        let vertical = node
+            .attribute("orientation")
+            .is_none_or(|value| value == "vertical");
+        let horizontal = node.attribute("orientation") == Some("horizontal");
         ensure!(
             node.attribute("distribution")
                 .is_none_or(|value| value == "fill")
-                && node
-                    .attribute("orientation")
-                    .is_none_or(|value| value == "vertical")
-                && node
-                    .attribute("alignment")
-                    .is_none_or(|value| value == "leading"),
+                && ((vertical
+                    && node
+                        .attribute("alignment")
+                        .is_none_or(|value| value == "leading"))
+                    || (horizontal && node.attribute("alignment") == Some("top"))),
             "Unsupported AppKit stack view distribution, orientation or alignment"
         );
         let group = children(node, "subviews")
@@ -64,6 +67,47 @@ impl Archive {
             }
         }
         let mut fields = self.view_fields(node, parent, index, options)?;
+        // A top-level vertical stack of otherwise unconstrained plain views
+        // is anchored by the trailing arranged view in the Apple archive.
+        // Shift its child coordinates along with that containing frame.
+        let arranged: Vec<_> = group.children().filter(Node::is_element).collect();
+        if vertical
+            && node
+                .parent()
+                .is_some_and(|parent| parent.has_tag_name("objects"))
+            && arranged.iter().all(|view| {
+                view.has_tag_name("view") && children(*view, "constraints").next().is_none()
+            })
+        {
+            let frame = rect(child(node, "rect", "frame").context("Missing AppKit stack frame")?)?;
+            let trailing = rect(
+                child(*arranged.last().unwrap(), "rect", "frame")
+                    .context("Missing AppKit trailing view frame")?,
+            )?;
+            self.write_view_frame(
+                &mut fields,
+                [
+                    frame[0] + trailing[0],
+                    frame[1] + trailing[1],
+                    trailing[2],
+                    trailing[3],
+                ],
+            );
+            for (view, id) in arranged.into_iter().zip(&ids) {
+                let frame = rect(
+                    child(view, "rect", "frame").context("Missing AppKit arranged view frame")?,
+                )?;
+                self.update_view_frame(
+                    *id,
+                    [
+                        frame[0] - trailing[0],
+                        frame[1] - trailing[1],
+                        frame[2],
+                        frame[3],
+                    ],
+                );
+            }
+        }
         let spacing = numeric(node, "spacing", 0.)?;
         let vertical_hugging = numeric(node, "verticalStackHuggingPriority", 249.)?;
         let horizontal_hugging = numeric(node, "horizontalStackHuggingPriority", 249.)?;
@@ -96,9 +140,12 @@ impl Archive {
             ],
         ));
         for (key, value) in [
-            ("NSStackViewOrientation", 1u64.into()),
+            ("NSStackViewOrientation", u64::from(vertical).into()),
             ("NSStackViewSecondaryAlignment", 1u64.into()),
-            ("NSStackViewAlignment", 5u64.into()),
+            (
+                "NSStackViewAlignment",
+                if vertical { 5u64 } else { 3u64 }.into(),
+            ),
             ("NSStackViewVerticalClippingResistance", Value::Real(1000.)),
             (
                 "NSStackViewHorizontalClippingResistance",

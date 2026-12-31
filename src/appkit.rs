@@ -29,6 +29,8 @@ struct Archive {
     connections: Vec<usize>,
     accessibility: Vec<usize>,
     binding_ids: BTreeMap<String, (usize, usize)>,
+    outlet_collections: BTreeMap<(usize, String), (usize, String, bool)>,
+    ordinary_outlets: BTreeSet<(usize, String)>,
     storyboard_actions: BTreeMap<String, String>,
     views: BTreeSet<usize>,
     layout_guides: BTreeSet<usize>,
@@ -48,6 +50,8 @@ impl Archive {
             connections: Vec::new(),
             accessibility: Vec::new(),
             binding_ids: BTreeMap::new(),
+            outlet_collections: BTreeMap::new(),
+            ordinary_outlets: BTreeSet::new(),
             storyboard_actions: BTreeMap::new(),
             views: BTreeSet::new(),
             layout_guides: BTreeSet::new(),
@@ -529,6 +533,9 @@ impl Archive {
             self.connections.push(connector);
             return Ok(());
         }
+        if kind == "outletCollection" {
+            return self.connect_outlet_collection(node, source);
+        }
         if kind == "binding" {
             return self.connect_binding(node, source);
         }
@@ -566,6 +573,13 @@ impl Archive {
                 destination != 0,
                 "An AppKit outlet cannot target First Responder"
             );
+            let property = node.attribute("property").unwrap();
+            let key = (source, property.to_owned());
+            ensure!(
+                !self.outlet_collections.contains_key(&key),
+                "AppKit outlet and outlet collection conflict for property {property}"
+            );
+            self.ordinary_outlets.insert(key);
             fields.push(("NSChildControllerCreationSelectorName", reference(0)));
         }
         let connection = self.object(&[class, "NSNibConnector", "NSObject"], fields);
@@ -573,6 +587,87 @@ impl Archive {
         Ok(())
     }
 
+    fn connect_outlet_collection(&mut self, node: Node<'_, '_>, source: usize) -> Result<()> {
+        attributes(
+            node,
+            &[
+                "destination",
+                "property",
+                "collectionClass",
+                "addsContentToExistingCollection",
+            ],
+        )?;
+        ensure!(
+            !node.children().any(|child| child.is_element()),
+            "Unsupported nested AppKit outlet collection connection"
+        );
+        let property = node
+            .attribute("property")
+            .filter(|value| !value.is_empty())
+            .context("Missing AppKit outlet collection property")?;
+        let destination_id = node
+            .attribute("destination")
+            .context("Missing AppKit outlet collection destination")?;
+        let destination = *self
+            .ids
+            .get(destination_id)
+            .filter(|&&id| id != 0)
+            .with_context(|| {
+                format!("Invalid AppKit outlet collection destination {destination_id}")
+            })?;
+        let class = node.attribute("collectionClass").unwrap_or("NSArray");
+        ensure!(
+            matches!(class, "NSArray" | "NSMutableArray"),
+            "Unsupported AppKit outlet collection class {class}; expected NSArray or NSMutableArray"
+        );
+        let append = boolean(node, "addsContentToExistingCollection", false)?;
+        ensure!(
+            !append || class == "NSMutableArray",
+            "AppKit outlet collection append requires NSMutableArray"
+        );
+        let key = (source, property.to_owned());
+        ensure!(
+            !self.ordinary_outlets.contains(&key),
+            "AppKit outlet and outlet collection conflict for property {property}"
+        );
+        if let Some((array, existing_class, existing_append)) = self.outlet_collections.get(&key) {
+            ensure!(
+                existing_class == class && *existing_append == append,
+                "Conflicting AppKit outlet collection settings for property {property}"
+            );
+            self.objects[*array]
+                .as_dictionary_mut()
+                .unwrap()
+                .get_mut("NS.objects")
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+                .push(reference(destination));
+            return Ok(());
+        }
+        let array = self.array(&[destination], false);
+        let array_id = array.as_uid().unwrap().get() as usize;
+        let label = self.string(property);
+        let class_name = self.string(class);
+        let connector = self.object(
+            &[
+                "NSNibOutletCollectionConnector",
+                "NSNibConnector",
+                "NSObject",
+            ],
+            [
+                ("NSSource", reference(source)),
+                ("NSDestination", array),
+                ("NSLabel", label),
+                ("NSRuntimeCollectionClassName", class_name),
+                ("NSAddsContentToExistingCollection", append.into()),
+            ],
+        );
+        self.connections.push(connector);
+        self.outlet_collections
+            .insert(key, (array_id, class.to_owned(), append));
+        Ok(())
+    }
     fn connect_binding(&mut self, node: Node<'_, '_>, source: usize) -> Result<()> {
         attributes(node, &["destination", "name", "keyPath", "previousBinding"])?;
         let destination_id = node
@@ -685,7 +780,10 @@ impl Archive {
 fn attributes(node: Node<'_, '_>, supported: &[&str]) -> Result<()> {
     for attr in node.attributes() {
         ensure!(
-            matches!(attr.name(), "id" | "userLabel") || supported.contains(&attr.name()),
+            matches!(attr.name(), "id" | "userLabel")
+                || supported.contains(&attr.name())
+                || (views::is_view(node.tag_name().name())
+                    && matches!(attr.name(), "identifier" | "toolTip")),
             "Unsupported AppKit attribute {} in <{}> id={}",
             attr.name(),
             node.tag_name().name(),

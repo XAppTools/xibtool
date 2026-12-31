@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.Cocoa.XIB" version="3.0" toolsVersion="24412" targetRuntime="MacOSX.Cocoa" propertyAccessControl="none" useAutolayout="YES">
+    <dependencies>
+        <deployment identifier="macosx"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.CocoaPlugin" version="24412"/>
+    </dependencies>
+    <objects>
+        <customObject id="-2" userLabel="File's Owner" customClass="NSObject"/>
+        <customObject id="-1" userLabel="First Responder" customClass="FirstResponder"/>
+        <customObject id="-3" userLabel="Application"/>
+        <tabView id="tabs" type="topTabsBezelBorder" initialItem="first">
+            <rect key="frame" x="0" y="0" width="260" height="160"/>
+            <tabViewItems>
+                <tabViewItem id="first" label="First">
+                    <view key="view" id="first-view">
+                        <rect key="frame" x="10" y="10" width="240" height="140"/>
+                    </view>
+                </tabViewItem>
+                <tabViewItem id="second" label="Second">
+                    <view key="view" id="second-view">
+                        <rect key="frame" x="10" y="10" width="240" height="140"/>
+                    </view>
+                </tabViewItem>
+            </tabViewItems>
+        </tabView>
+    </objects>
+</document>

@@ -74,6 +74,13 @@ impl Archive {
             }
         }
         let selected_view = selected_view.context("Missing AppKit selected tab view")?;
+        // The default top-tab bezel and small system font establish the
+        // content rectangle independently of the selected item's design frame.
+        let frame = rect(child(node, "rect", "frame").context("Missing AppKit tab view frame")?)?;
+        self.update_view_frame(
+            selected_view,
+            [10., 33., (frame[2] - 20.).max(0.), (frame[3] - 46.).max(0.)],
+        );
         fields.insert("NSTabViewItems".into(), self.array(&ids, true));
         fields.insert(
             "NSSelectedTabViewItem".into(),
@@ -159,6 +166,16 @@ impl Archive {
         self.populate(scroller, index, options)?;
         let clip_id = self.ids[clip.attribute("id").unwrap()];
         let scroller_id = self.ids[scroller.attribute("id").unwrap()];
+        // Borderless scroll views with a regular vertical scroller use
+        // AppKit's captured 17-point legacy scroller width and bottom inset.
+        let frame =
+            rect(child(node, "rect", "frame").context("Missing AppKit scroll view frame")?)?;
+        let width = (frame[2] - 17.).max(0.);
+        self.update_view_frame(clip_id, [0., 0., width, frame[3]]);
+        self.update_view_frame(
+            scroller_id,
+            [width, 0., frame[2] - width, (frame[3] - 7.5).max(0.)],
+        );
         fields.insert(
             "NSSubviews".into(),
             self.array(&[clip_id, scroller_id], true),

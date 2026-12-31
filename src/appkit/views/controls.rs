@@ -212,4 +212,91 @@ impl Archive {
         }
         Ok(fields)
     }
+    pub(super) fn toggle_button_cell(
+        &mut self,
+        node: Node<'_, '_>,
+        parent: usize,
+        options: Options<'_>,
+    ) -> Result<Dictionary> {
+        attributes(
+            node,
+            &[
+                "key",
+                "type",
+                "title",
+                "bezelStyle",
+                "borderStyle",
+                "alignment",
+                "state",
+                "inset",
+                "controlSize",
+                "tag",
+                "keyEquivalent",
+                "enabled",
+            ],
+        )?;
+        ensure!(
+            node.attribute("bezelStyle")
+                .is_none_or(|value| value == "regularSquare")
+                && node
+                    .attribute("borderStyle")
+                    .is_none_or(|value| value == "border")
+                && node
+                    .attribute("alignment")
+                    .is_none_or(|value| value == "center")
+                && node.attribute("inset").is_none_or(|value| value == "2")
+                && Self::control_size(node)? == 0,
+            "Unsupported AppKit toggle button style"
+        );
+        if let Some(behavior) = child(node, "behavior", "behavior") {
+            attributes(
+                behavior,
+                &["key", "pushIn", "changeContents", "lightByBackground"],
+            )?;
+            ensure!(
+                boolean(behavior, "pushIn", true)?
+                    && boolean(behavior, "changeContents", true)?
+                    && boolean(behavior, "lightByBackground", true)?
+                    && !behavior.children().any(|child| child.is_element()),
+                "Unsupported AppKit toggle button behavior"
+            );
+        }
+        let mut flags = 0x0400_0000u32;
+        match node.attribute("state").unwrap_or("off") {
+            "off" => (),
+            "on" => flags |= 1 << 31,
+            other => bail!("Unsupported AppKit toggle state {other}"),
+        }
+        if !boolean(
+            node,
+            "enabled",
+            boolean(node.parent().unwrap(), "enabled", true)?,
+        )? {
+            flags |= 1 << 29;
+        }
+        let font = self.font(node, 0, false)?;
+        let title = keyed_string(node, "title")?;
+        let title = self.localizable(node, "title", &title, options);
+        let key = self.string(&keyed_string(node, "keyEquivalent")?);
+        let empty = self.string("");
+        let mut fields = dictionary([
+            ("NSCellFlags", (flags as i32 as i64).into()),
+            ("NSCellFlags2", 0x0800_0000u64.into()),
+            ("NSContents", title),
+            ("NSSupport", font),
+            ("NSControlView", reference(parent)),
+            ("NSButtonFlags", (0xc480_4000u32 as i32 as i64).into()),
+            ("NSButtonFlags2", 2u64.into()),
+            ("NSBezelStyle", 2u64.into()),
+            ("NSAlternateContents", empty),
+            ("NSKeyEquivalent", key),
+            ("NSPeriodicDelay", 400u64.into()),
+            ("NSPeriodicInterval", 75u64.into()),
+            ("NSAuxButtonType", 0u64.into()),
+        ]);
+        if let Some(tag) = node.attribute("tag") {
+            fields.insert("NSTag".into(), tag.parse::<i64>()?.into());
+        }
+        Ok(fields)
+    }
 }

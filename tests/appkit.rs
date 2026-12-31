@@ -428,7 +428,7 @@ fn appkit_invalid_layout_features_fail_before_publication() {
             "AppKit constraints require view objects",
         ),
         (
-            source.replace("type=\"push\"", "type=\"toggle\""),
+            source.replace("type=\"push\"", "type=\"bevel\""),
             "Only rounded, centered push-button cells are supported",
         ),
         (

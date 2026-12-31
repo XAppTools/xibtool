@@ -2,18 +2,18 @@
 use super::*;
 
 impl Archive {
-    pub(super) fn allocate_safe_area_guide(&mut self, node: Node<'_, '_>) -> Result<()> {
+    pub(super) fn allocate_system_guide(&mut self, node: Node<'_, '_>) -> Result<()> {
         attributes(node, &["key"])?;
         ensure!(
             !node.children().any(|child| child.is_element()),
-            "Unexpected nested AppKit safe area guide"
+            "Unexpected nested AppKit system layout guide"
         );
         let id = node
             .attribute("id")
-            .context("Missing AppKit safe area guide id")?;
+            .context("Missing AppKit system layout guide id")?;
         ensure!(
             !self.ids.contains_key(id),
-            "Duplicate AppKit safe area guide id {id}"
+            "Duplicate AppKit system layout guide id {id}"
         );
         let index = self.add(Value::Dictionary(Dictionary::new()));
         self.ids.insert(id.into(), index);
@@ -21,37 +21,52 @@ impl Archive {
         Ok(())
     }
 
-    pub(super) fn safe_area_guide(
+    pub(super) fn system_guides(
         &mut self,
         node: Node<'_, '_>,
         fields: &mut Dictionary,
     ) -> Result<()> {
-        let Some(guide) = child(node, "viewLayoutGuide", "safeArea") else {
+        let safe = child(node, "viewLayoutGuide", "safeArea");
+        let margins = child(node, "viewLayoutGuide", "layoutMargins");
+        if safe.is_none() && margins.is_none() {
             return Ok(());
-        };
-        let safe_id = self.ids[guide.attribute("id").unwrap()];
-        let safe = self.guide_fields("NSViewSafeAreaLayoutGuide");
+        }
         let class = self.class(&["NSLayoutGuide", "NSObject"]);
-        let mut safe = safe;
-        safe.insert("$class".into(), reference(class));
-        self.objects[safe_id] = Value::Dictionary(safe);
-        let mut margins = self.guide_fields("NSViewLayoutMarginsGuide");
-        margins.insert("$class".into(), reference(class));
-        let margins_id = self.add(Value::Dictionary(margins));
-        fields.insert(
-            "NSViewLayoutGuides".into(),
-            self.array(&[safe_id, margins_id], false),
-        );
-        let safe_info = self.object(
-            &["IBNSViewAutolayoutGuide", "NSObject"],
-            [("IBNSLayoutGuideSystemType", 2u64.into())],
-        );
-        let margins_info = self.object(
-            &["IBNSViewAutolayoutGuide", "NSObject"],
-            [("IBNSLayoutGuideSystemType", 1u64.into())],
-        );
-        fields.insert("IBNSSafeAreaLayoutGuide".into(), reference(safe_info));
-        fields.insert("IBNSLayoutMarginsGuide".into(), reference(margins_info));
+        let mut ids = Vec::new();
+        for (guide, identifier, info_key, kind) in [
+            (
+                safe,
+                "NSViewSafeAreaLayoutGuide",
+                "IBNSSafeAreaLayoutGuide",
+                2u64,
+            ),
+            (
+                margins,
+                "NSViewLayoutMarginsGuide",
+                "IBNSLayoutMarginsGuide",
+                1u64,
+            ),
+        ] {
+            if guide.is_none() && (kind == 2 || safe.is_none()) {
+                continue;
+            }
+            let mut value = self.guide_fields(identifier);
+            value.insert("$class".into(), reference(class));
+            let id = if let Some(guide) = guide {
+                let id = self.ids[guide.attribute("id").unwrap()];
+                self.objects[id] = Value::Dictionary(value);
+                id
+            } else {
+                self.add(Value::Dictionary(value))
+            };
+            ids.push(id);
+            let info = self.object(
+                &["IBNSViewAutolayoutGuide", "NSObject"],
+                [("IBNSLayoutGuideSystemType", kind.into())],
+            );
+            fields.insert(info_key.into(), reference(info));
+        }
+        fields.insert("NSViewLayoutGuides".into(), self.array(&ids, false));
         Ok(())
     }
 

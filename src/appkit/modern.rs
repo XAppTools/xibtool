@@ -201,6 +201,15 @@ impl Encoder<'_> {
                         key: self.key("NS.bytes"),
                         value: Field::Bytes(text.as_bytes().to_vec()),
                     });
+                } else if class == "NSMutableData" {
+                    let bytes = values
+                        .get("NS.data")
+                        .and_then(Value::as_data)
+                        .context("Invalid AppKit mutable data")?;
+                    fields.push(Attribute {
+                        key: self.key("NS.bytes"),
+                        value: Field::Bytes(bytes.to_vec()),
+                    });
                 } else if matches!(
                     class,
                     "NSArray"

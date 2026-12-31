@@ -91,24 +91,83 @@ impl Archive {
         let storage = child(node, "attributedString", "textStorage")
             .context("Missing AppKit text view storage")?;
         attributes(storage, &["key"])?;
-        let fragments: Vec<_> = storage.children().filter(Node::is_element).collect();
-        let [fragment] = fragments.as_slice() else {
-            bail!("Only one AppKit text storage attribute run is currently supported")
+        let mut contents = String::new();
+        let mut attributes = Vec::new();
+        let mut info = Vec::new();
+        let mut empty_attributes = None;
+        for fragment in storage.children().filter(Node::is_element) {
+            let (content, attrs) = self.text_run(node, fragment)?;
+            if content.is_empty() {
+                empty_attributes = Some(attrs);
+                continue;
+            }
+            contents.push_str(content);
+            for mut value in [content.encode_utf16().count(), attributes.len()] {
+                while value >= 128 {
+                    info.push((value as u8 & 127) | 128);
+                    value >>= 7;
+                }
+                info.push(value as u8);
+            }
+            attributes.push(attrs);
+        }
+        if attributes.is_empty() {
+            attributes.push(empty_attributes.context("Missing AppKit text storage fragment")?);
+        }
+        let text = self.mutable_string(&contents);
+        let multiple = attributes.len() > 1;
+        let attrs = if !multiple {
+            attributes.pop().unwrap()
+        } else {
+            let indices: Vec<_> = attributes
+                .iter()
+                .map(|value| value.as_uid().unwrap().get() as usize)
+                .collect();
+            self.array(&indices, true)
         };
-        attributes(*fragment, &[])?;
+        let mut fields = dictionary([
+            ("NSString", text),
+            ("NSAttributes", attrs),
+            ("NSDelegate", reference(0)),
+        ]);
+        if multiple {
+            // Attributed-string coding stores a UTF-16 run length and an
+            // attribute dictionary index as unsigned variable-length integers.
+            let data = self.object(
+                &["NSMutableData", "NSData", "NSObject"],
+                [("NS.data", Value::Data(info))],
+            );
+            fields.insert("NSAttributeInfo".into(), reference(data));
+        }
+        let class = self.class(&[
+            "NSTextStorage",
+            "NSMutableAttributedString",
+            "NSAttributedString",
+            "NSObject",
+        ]);
+        fields.insert("$class".into(), reference(class));
+        Ok(self.add(Value::Dictionary(fields)))
+    }
+
+    fn text_run<'a, 'input>(
+        &mut self,
+        node: Node<'a, 'input>,
+        fragment: Node<'a, 'input>,
+    ) -> Result<(&'a str, Value)> {
+        attributes(fragment, &[])?;
         ensure!(
             fragment.has_tag_name("fragment"),
             "Unsupported AppKit text storage fragment"
         );
-        let content = child(*fragment, "mutableString", "content")
+        let content = child(fragment, "mutableString", "content")
             .context("Missing AppKit text view storage content")?;
         attributes(content, &["key"])?;
         ensure!(
             !content.children().any(|child| child.is_element()),
             "Unexpected AppKit text storage content"
         );
-        let text = self.mutable_string(content.text().unwrap_or(""));
-        let attributes_node = children(*fragment, "attributes")
+        let text = content.text().unwrap_or("");
+        let attributes_node = children(fragment, "attributes")
             .next()
             .context("Missing AppKit text storage attributes")?;
         attributes(attributes_node, &[])?;
@@ -171,19 +230,7 @@ impl Archive {
             ("NSFont", font),
             ("NSParagraphStyle", paragraph),
         ]);
-        Ok(self.object(
-            &[
-                "NSTextStorage",
-                "NSMutableAttributedString",
-                "NSAttributedString",
-                "NSObject",
-            ],
-            [
-                ("NSString", text),
-                ("NSAttributes", attrs),
-                ("NSDelegate", reference(0)),
-            ],
-        ))
+        Ok((text, attrs))
     }
 
     fn text_attributes(&mut self, entries: &[(&str, Value)]) -> Value {

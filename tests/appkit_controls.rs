@@ -2,12 +2,16 @@ use plist::{Dictionary, Value};
 use std::process::Command;
 
 fn compile(name: &str) -> Vec<Value> {
+    compile_path(&format!("tests/fixtures/AppKitControls{name}.xib"))
+}
+
+fn compile_path(path: &str) -> Vec<Value> {
     let tmp = tempfile::tempdir().unwrap();
     let output = tmp.path().join("Control.nib");
     let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
         .args(["--platform", "macosx", "--compile"])
         .arg(&output)
-        .arg(format!("tests/fixtures/AppKitControls{name}.xib"))
+        .arg(path)
         .output()
         .unwrap();
     assert!(
@@ -273,6 +277,13 @@ fn appkit_search_field_and_box_keep_the_apple_internal_objects() {
         .as_array()
         .unwrap();
     assert_eq!(views, &[container["NSContentView"].clone()]);
+    let content = object(&table, &container["NSContentView"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(
+        object(&table, &content["NSFrameSize"]).as_string(),
+        Some("{180, 88}")
+    );
     let title = object(&table, &container["NSTitleCell"])
         .as_dictionary()
         .unwrap();
@@ -443,6 +454,10 @@ fn appkit_tab_and_scroll_containers_preserve_active_and_document_views() {
         tabs
     );
     assert!(!second_view.contains_key("NSSuperview"));
+    assert_eq!(
+        object(&table, &first_view["NSFrame"]).as_string(),
+        Some("{{10, 33}, {160, 54}}")
+    );
 
     let table = compile("Scroll");
     let scroll = objects(&table, "NSScrollView")[0];
@@ -467,6 +482,14 @@ fn appkit_tab_and_scroll_containers_preserve_active_and_document_views() {
         scroll
     );
     assert_eq!(scroller["NSPercent"].as_real(), Some(0.4));
+    assert_eq!(
+        object(&table, &clip["NSFrameSize"]).as_string(),
+        Some("{163, 100}")
+    );
+    assert_eq!(
+        object(&table, &scroller["NSFrame"]).as_string(),
+        Some("{{163, 0}, {17, 92.5}}")
+    );
     let gestures = object(&table, &scroll["NSGestureRecognizers"])
         .as_dictionary()
         .unwrap()["NS.objects"]
@@ -714,6 +737,10 @@ fn appkit_stack_collection_and_layout_guides_keep_the_reference_graph() {
         stack
     );
     assert_eq!(stack["NSStackViewSpacing"].as_real(), Some(8.));
+    assert_eq!(
+        object(&table, &stack["NSFrame"]).as_string(),
+        Some("{{0, 48}, {180, 52}}")
+    );
 
     let table = compile("Collection");
     let collection = objects(&table, "NSCollectionView")[0];
@@ -827,5 +854,103 @@ fn appkit_table_outline_toolbar_and_text_views_preserve_owner_relationships() {
     assert_eq!(
         object(&table, &color["NSColorName"]).as_string(),
         Some("controlTextColor")
+    );
+}
+
+#[test]
+fn appkit_outlet_collections_group_by_property_and_keep_order() {
+    let table = compile_path("tests/fixtures/AppKitOutletCollection.xib");
+    let connectors = objects(&table, "NSNibOutletCollectionConnector");
+    assert_eq!(connectors.len(), 2);
+    for (connector, property, class, append) in [
+        (connectors[0], "views", "NSArray", false),
+        (connectors[1], "existingViews", "NSMutableArray", true),
+    ] {
+        assert_eq!(
+            object(&table, &connector["NSLabel"]).as_string(),
+            Some(property)
+        );
+        assert_eq!(
+            object(&table, &connector["NSRuntimeCollectionClassName"]).as_string(),
+            Some(class)
+        );
+        assert_eq!(
+            connector["NSAddsContentToExistingCollection"].as_boolean(),
+            Some(append)
+        );
+        let destinations = object(&table, &connector["NSDestination"])
+            .as_dictionary()
+            .unwrap()["NS.objects"]
+            .as_array()
+            .unwrap();
+        assert_eq!(destinations.len(), 2);
+        for (destination, frame) in destinations.iter().zip(["{20, 10}", "{30, 10}"]) {
+            let view = object(&table, destination).as_dictionary().unwrap();
+            assert_eq!(
+                object(&table, &view["NSFrameSize"]).as_string(),
+                Some(frame)
+            );
+        }
+    }
+    let invalid = include_str!("fixtures/AppKitOutletCollection.xib")
+        .replace("collectionClass=\"NSArray\"", "collectionClass=\"NSSet\"");
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("Invalid.xib");
+    let output = tmp.path().join("Invalid.nib");
+    std::fs::write(&source, invalid).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
+        .args(["--compile"])
+        .arg(&output)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("Unsupported AppKit outlet collection class NSSet")
+    );
+    assert!(!output.exists());
+}
+#[test]
+fn appkit_reference_variants_compile_and_preserve_extended_fields() {
+    for name in [
+        "BoxLarge",
+        "TabLarge",
+        "ScrollLarge",
+        "StackHorizontal",
+        "TableTwoColumns",
+        "ImageNamed",
+        "LayoutMargins",
+        "TextFieldPlaceholder",
+        "TextViewAttributed",
+        "ToggleButton",
+        "ViewIdentifier",
+        "WindowRestore",
+    ] {
+        compile(name);
+    }
+    let table = compile("TextViewAttributed");
+    let storage = objects(&table, "NSTextStorage")[0];
+    let info = object(&table, &storage["NSAttributeInfo"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(info["NS.data"].as_data(), Some(&[17, 0, 14, 1][..]));
+    let attrs = object(&table, &storage["NSAttributes"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(attrs["NS.objects"].as_array().unwrap().len(), 2);
+    let table = compile("StackHorizontal");
+    let stack = objects(&table, "NSStackView")[0];
+    assert_eq!(
+        stack["NSStackViewOrientation"].as_unsigned_integer(),
+        Some(0)
+    );
+    assert_eq!(stack["NSStackViewAlignment"].as_unsigned_integer(), Some(3));
+    let table = compile("LayoutMargins");
+    let guides = objects(&table, "NSLayoutGuide");
+    assert_eq!(guides.len(), 1);
+    assert_eq!(
+        object(&table, &guides[0]["NSLayoutGuideIdentifier"]).as_string(),
+        Some("NSViewLayoutMarginsGuide")
     );
 }

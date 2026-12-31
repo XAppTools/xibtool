@@ -469,6 +469,10 @@ impl Archive {
             child(node, "view", "contentView").context("Missing AppKit box content view")?;
         self.populate(content, index, options)?;
         let content_id = self.ids[content.attribute("id").unwrap()];
+        // AppKit primary boxes with zero content margins and the standard
+        // small title cell reserve twelve points for the top title.
+        let frame = rect(child(node, "rect", "frame").context("Missing AppKit box frame")?)?;
+        self.update_view_frame(content_id, [0., 0., frame[2], (frame[3] - 12.).max(0.)]);
         fields.insert("NSContentView".into(), reference(content_id));
         fields.insert("NSSubviews".into(), self.array(&[content_id], true));
         let title = self.title(node, options);
