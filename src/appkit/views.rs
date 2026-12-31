@@ -11,16 +11,40 @@ use plist::{Dictionary, Value};
 use roxmltree::Node;
 use std::collections::BTreeSet;
 
+mod controls;
+mod extras;
+
 pub(super) fn is_view(kind: &str) -> bool {
-    matches!(kind, "view" | "button" | "textField")
+    matches!(
+        kind,
+        "view"
+            | "button"
+            | "textField"
+            | "progressIndicator"
+            | "splitView"
+            | "visualEffectView"
+            | "switch"
+            | "slider"
+            | "stepper"
+            | "secureTextField"
+            | "imageView"
+    )
+}
+
+pub(super) fn is_cell(kind: &str) -> bool {
+    matches!(
+        kind,
+        "buttonCell"
+            | "textFieldCell"
+            | "sliderCell"
+            | "stepperCell"
+            | "secureTextFieldCell"
+            | "imageCell"
+    )
 }
 
 pub(super) fn is_layout_object(kind: &str) -> bool {
-    is_view(kind)
-        || matches!(
-            kind,
-            "window" | "buttonCell" | "textFieldCell" | "constraint"
-        )
+    is_view(kind) || is_cell(kind) || matches!(kind, "window" | "viewController" | "constraint")
 }
 
 fn children<'a, 'input>(
@@ -124,42 +148,69 @@ impl Archive {
                 "Duplicate AppKit feature <{name}> key={key} in id={id}"
             );
             match (kind, name, key) {
-                ("window", "view", "contentView") => self.allocate(element, index)?,
+                ("window", "view", "contentView") | ("viewController", "view", "view") => {
+                    self.allocate(element, index)?
+                }
                 ("window", "rect", "contentRect" | "screenRect")
                 | ("window", "windowStyleMask", "styleMask")
                 | ("window", "windowPositionMask", "initialPositionMask")
                 | ("window", "value", "minSize" | "maxSize") => (),
-                ("view" | "button" | "textField", "rect", "frame")
-                | ("view" | "button" | "textField", "autoresizingMask", "autoresizingMask") => (),
-                ("view", "subviews", "") | ("view" | "button" | "textField", "constraints", "") => {
+                (kind, "rect", "frame") | (kind, "autoresizingMask", "autoresizingMask")
+                    if is_view(kind) =>
+                {
+                    ()
+                }
+                ("view" | "splitView" | "visualEffectView", "subviews", "") => {
                     attributes(element, &[])?;
                     for child in element.children().filter(Node::is_element) {
                         let child_kind = child.tag_name().name();
                         ensure!(
-                            if name == "subviews" {
-                                is_view(child_kind)
-                            } else {
-                                child_kind == "constraint"
-                            },
+                            is_view(child_kind),
                             "Unsupported AppKit object <{child_kind}> id={}",
                             child.attribute("id").unwrap_or("?")
                         );
                         self.allocate(child, index)?;
                     }
                 }
-                ("button", "buttonCell", "cell") | ("textField", "textFieldCell", "cell") => {
-                    self.allocate(element, index)?
+                (kind, "constraints", "") if is_view(kind) => {
+                    attributes(element, &[])?;
+                    for child in element.children().filter(Node::is_element) {
+                        ensure!(
+                            child.has_tag_name("constraint"),
+                            "Unsupported AppKit constraint object <{}> id={}",
+                            child.tag_name().name(),
+                            child.attribute("id").unwrap_or("?")
+                        );
+                        self.allocate(child, index)?;
+                    }
                 }
-                ("buttonCell" | "textFieldCell", "font", "font")
+                ("button", "buttonCell", "cell")
+                | ("textField", "textFieldCell", "cell")
+                | ("slider", "sliderCell", "cell")
+                | ("stepper", "stepperCell", "cell")
+                | ("secureTextField", "secureTextFieldCell", "cell")
+                | ("imageView", "imageCell", "cell") => self.allocate(element, index)?,
+                ("buttonCell" | "textFieldCell" | "secureTextFieldCell", "font", "font")
                 | ("buttonCell", "behavior", "behavior")
                 | ("buttonCell", "string", "keyEquivalent" | "title")
-                | ("textFieldCell", "string", "title" | "placeholderString")
-                | ("textFieldCell", "color", "textColor" | "backgroundColor") => (),
-                (
-                    "window" | "view" | "button" | "textField" | "buttonCell" | "textFieldCell",
-                    "connections",
-                    "",
+                | (
+                    "textFieldCell" | "secureTextFieldCell",
+                    "string",
+                    "title" | "placeholderString",
+                )
+                | (
+                    "textFieldCell" | "secureTextFieldCell",
+                    "color",
+                    "textColor" | "backgroundColor",
                 ) => (),
+                ("splitView", "holdingPriorities", "") => (),
+                (kind, "connections", "")
+                    if is_view(kind)
+                        || is_cell(kind)
+                        || matches!(kind, "window" | "viewController") =>
+                {
+                    ()
+                }
                 _ => bail!("Unsupported AppKit feature <{name}> key={key} in <{kind}> id={id}"),
             }
         }
@@ -182,6 +233,14 @@ impl Archive {
                 &["NSView", "NSResponder", "NSObject"],
                 self.view(node, parent, index, options)?,
             ),
+            "viewController" => (
+                &["NSViewController", "NSResponder", "NSObject"],
+                self.view_controller(node, index, options)?,
+            ),
+            "progressIndicator" => (
+                &["NSProgressIndicator", "NSView", "NSResponder", "NSObject"],
+                self.progress_indicator(node, parent, index, options)?,
+            ),
             "button" => (
                 &["NSButton", "NSControl", "NSView", "NSResponder", "NSObject"],
                 self.control(node, parent, index, options, "buttonCell")?,
@@ -203,6 +262,75 @@ impl Archive {
             "textFieldCell" => (
                 &["NSTextFieldCell", "NSActionCell", "NSCell", "NSObject"],
                 self.text_cell(node, parent, options)?,
+            ),
+            "splitView" => (
+                &["NSSplitView", "NSView", "NSResponder", "NSObject"],
+                self.split_view(node, parent, index, options)?,
+            ),
+            "visualEffectView" => (
+                &["NSVisualEffectView", "NSView", "NSResponder", "NSObject"],
+                self.visual_effect_view(node, parent, index, options)?,
+            ),
+            "switch" => (
+                &["NSSwitch", "NSControl", "NSView", "NSResponder", "NSObject"],
+                self.switch_view(node, parent, index, options)?,
+            ),
+            "slider" => (
+                &["NSSlider", "NSControl", "NSView", "NSResponder", "NSObject"],
+                self.numeric_control(node, parent, index, options, "sliderCell")?,
+            ),
+            "sliderCell" => (
+                &["NSSliderCell", "NSActionCell", "NSCell", "NSObject"],
+                self.slider_cell(node, parent)?,
+            ),
+            "stepper" => (
+                &[
+                    "NSStepper",
+                    "NSControl",
+                    "NSView",
+                    "NSResponder",
+                    "NSObject",
+                ],
+                self.numeric_control(node, parent, index, options, "stepperCell")?,
+            ),
+            "stepperCell" => (
+                &["NSStepperCell", "NSActionCell", "NSCell", "NSObject"],
+                self.stepper_cell(node, parent)?,
+            ),
+            "secureTextField" => (
+                &[
+                    "NSSecureTextField",
+                    "NSTextField",
+                    "NSControl",
+                    "NSView",
+                    "NSResponder",
+                    "NSObject",
+                ],
+                self.secure_text_field(node, parent, index, options)?,
+            ),
+            "secureTextFieldCell" => (
+                &[
+                    "NSSecureTextFieldCell",
+                    "NSTextFieldCell",
+                    "NSActionCell",
+                    "NSCell",
+                    "NSObject",
+                ],
+                self.secure_text_cell(node, parent, options)?,
+            ),
+            "imageView" => (
+                &[
+                    "NSImageView",
+                    "NSControl",
+                    "NSView",
+                    "NSResponder",
+                    "NSObject",
+                ],
+                self.image_view(node, parent, index, options)?,
+            ),
+            "imageCell" => (
+                &["NSImageCell", "NSCell", "NSObject"],
+                self.image_cell(node, parent)?,
             ),
             "constraint" => (
                 &["NSLayoutConstraint", "NSObject"],
@@ -439,16 +567,7 @@ impl Archive {
                 "verticalCompressionResistancePriority",
             ],
         )?;
-        let mut fields = self.view_fields(node, parent, index, options, false)?;
-        if let Some(group) = children(node, "subviews").next() {
-            let mut ids = Vec::new();
-            for child in group.children().filter(Node::is_element) {
-                self.populate(child, index, options)?;
-                ids.push(self.ids[child.attribute("id").unwrap()]);
-            }
-            fields.insert("NSSubviews".into(), self.array(&ids, true));
-        }
-        Ok(fields)
+        self.view_fields(node, parent, index, options)
     }
 
     fn view_fields(
@@ -457,7 +576,6 @@ impl Archive {
         parent: usize,
         index: usize,
         options: Options<'_>,
-        control: bool,
     ) -> Result<Dictionary> {
         let frame = rect(child(node, "rect", "frame").context("Missing AppKit view frame")?)?;
         let mut fields = dictionary([
@@ -516,12 +634,22 @@ impl Archive {
                     flags |= 1 << bit;
                 }
             }
-        } else if control {
-            // The paired control archives omit an XML mask and use the
-            // default flexible right/top margins for the resulting view.
+        } else {
+            // AppKit views with omitted masks have flexible right/top margins.
             flags |= 12;
         }
         fields.insert("NSvFlags".into(), (flags as i32 as i64).into());
+        fields.insert("NSViewWantsBestResolutionOpenGLSurface".into(), true.into());
+        fields.insert("IBNSSafeAreaLayoutGuide".into(), reference(0));
+        fields.insert("IBNSLayoutMarginsGuide".into(), reference(0));
+        fields.insert("IBNSClipsToBounds".into(), 0u64.into());
+        if node
+            .parent()
+            .and_then(|group| group.parent())
+            .is_some_and(|parent| parent.has_tag_name("splitView"))
+        {
+            fields.insert("NSViewClipsToBoundsKeyName".into(), true.into());
+        }
         if !boolean(node, "translatesAutoresizingMaskIntoConstraints", true)? {
             fields.insert("NSDoNotTranslateAutoresizingMask".into(), true.into());
         }
@@ -561,6 +689,14 @@ impl Archive {
             }
             fields.insert("NSViewConstraints".into(), self.array(&ids, false));
         }
+        if let Some(group) = children(node, "subviews").next() {
+            let mut ids = Vec::new();
+            for child in group.children().filter(Node::is_element) {
+                self.populate(child, index, options)?;
+                ids.push(self.ids[child.attribute("id").unwrap()]);
+            }
+            fields.insert("NSSubviews".into(), self.array(&ids, true));
+        }
         Ok(fields)
     }
 
@@ -591,7 +727,7 @@ impl Archive {
                 "preferredMaxLayoutWidth",
             ],
         )?;
-        let mut fields = self.view_fields(node, parent, index, options, true)?;
+        let mut fields = self.view_fields(node, parent, index, options)?;
         let cell = child(node, cell_kind, "cell").context("Missing AppKit control cell")?;
         self.populate(cell, index, options)?;
         fields.insert(
@@ -609,7 +745,11 @@ impl Archive {
                 node.attribute("preferredMaxLayoutWidth").is_none(),
                 "Preferred layout width is unsupported for AppKit buttons"
             );
-            fields.insert("NSSubviews".into(), self.array(&[], true));
+            if matches!(cell.attribute("type"), Some("check" | "radio")) {
+                self.choice_button_view_fields(&mut fields);
+            } else {
+                fields.insert("NSSubviews".into(), self.array(&[], true));
+            }
         } else {
             ensure!(
                 node.attribute("imageHugsTitle").is_none(),
@@ -678,6 +818,9 @@ impl Archive {
         parent: usize,
         options: Options<'_>,
     ) -> Result<Dictionary> {
+        if matches!(node.attribute("type"), Some("check" | "radio")) {
+            return self.choice_button_cell(node, parent, options);
+        }
         attributes(
             node,
             &[
@@ -1024,11 +1167,11 @@ impl Archive {
         }
         let priority = numeric(node, "priority", 1000.)?;
         ensure!(
-            (1. ..=1000.).contains(&priority),
+            (1. ..=1000.).contains(&priority) && priority.fract() == 0.,
             "Invalid AppKit constraint priority"
         );
         if priority != 1000. {
-            fields.insert("NSPriority".into(), Value::Real(priority));
+            fields.insert("NSPriority".into(), (priority as u64).into());
         }
         Ok(fields)
     }

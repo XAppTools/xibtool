@@ -662,10 +662,8 @@ pub fn compile(root: Node<'_, '_>, name: &str, options: Options<'_>) -> Result<C
         .filter(|n| n != owner)
     {
         ensure!(
-            !matches!(
-                node.tag_name().name(),
-                "menuItem" | "buttonCell" | "textFieldCell" | "constraint"
-            ),
+            !matches!(node.tag_name().name(), "menuItem" | "constraint")
+                && !views::is_cell(node.tag_name().name()),
             "Invalid top-level AppKit object <{}>",
             node.tag_name().name()
         );

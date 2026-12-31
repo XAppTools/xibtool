@@ -17,6 +17,7 @@ struct Package {
     index: Value,
     files: Vec<PathBuf>,
     destination: PathBuf,
+    mac: bool,
 }
 
 fn read_package(src: &Path, destination: PathBuf) -> Result<Package> {
@@ -54,16 +55,24 @@ fn read_package(src: &Path, destination: PathBuf) -> Result<Package> {
     }
     let index = index.context("Info.plist mancante")?;
     let info = index.as_dictionary().context("Info.plist non valido")?;
+    let mac = info.contains_key("NSStoryboardVersion");
+    let (version, names_key, entry_key) = if mac {
+        (
+            "NSStoryboardVersion",
+            "NSViewControllerIdentifiersToNibNames",
+            "NSStoryboardDesignatedEntryPointIdentifier",
+        )
+    } else {
+        ("UIStoryboardVersion", NAMES, ENTRY)
+    };
     ensure!(
-        info.get("UIStoryboardVersion")
-            .and_then(Value::as_signed_integer)
-            == Some(1),
+        info.get(version).and_then(Value::as_signed_integer) == Some(1),
         "Versione storyboard non supportata"
     );
     let controllers = info
-        .get(NAMES)
+        .get(names_key)
         .and_then(Value::as_dictionary)
-        .context(NAMES)?;
+        .context(names_key)?;
     for (id, name) in controllers {
         let name = name.as_string().context("Nome NIB non valido")?;
         ensure!(
@@ -71,21 +80,47 @@ fn read_package(src: &Path, destination: PathBuf) -> Result<Package> {
             "NIB mancante per {id}: {name}"
         );
     }
-    if let Some(entry) = info.get(ENTRY) {
+    if let Some(entry) = info.get(entry_key) {
         ensure!(
-            controllers.contains_key(entry.as_string().context(ENTRY)?),
+            controllers.contains_key(entry.as_string().context(entry_key)?),
             "Controller iniziale mancante"
         );
+    }
+    if mac {
+        let uuids = info
+            .get("NSViewControllerIdentifiersToUUIDs")
+            .and_then(Value::as_dictionary)
+            .context("NSViewControllerIdentifiersToUUIDs")?;
+        let mut unique = HashSet::new();
+        for (id, value) in uuids {
+            let uuid = value
+                .as_string()
+                .context("Invalid AppKit storyboard UUID")?;
+            ensure!(
+                controllers.contains_key(id) && unique.insert(uuid),
+                "Invalid or repeated AppKit storyboard UUID: {id}"
+            );
+        }
+        for id in controllers.keys().filter(|id| id.as_str() != "MainMenu") {
+            ensure!(
+                uuids.contains_key(id),
+                "Missing AppKit storyboard UUID: {id}"
+            );
+        }
     }
     Ok(Package {
         index,
         files,
         destination,
+        mac,
     })
 }
 
 fn resolve(packages: &BTreeMap<(String, String), Package>) -> Result<()> {
     for ((locale, name), package) in packages {
+        if package.mac {
+            continue;
+        }
         let info = package.index.as_dictionary().unwrap();
         let Some(refs) = info.get(REFS) else { continue };
         for (alias, reference) in refs.as_dictionary().context(REFS)? {
@@ -106,6 +141,10 @@ fn resolve(packages: &BTreeMap<(String, String), Package>) -> Result<()> {
                 .into_iter()
                 .find_map(|lang| packages.get(&(lang.to_owned(), target.to_owned())))
                 .with_context(|| format!("{name}/{alias}: storyboard mancante: {target}"))?;
+            ensure!(
+                !other.mac,
+                "Referenced storyboard has a different platform: {target}"
+            );
             let index = other.index.as_dictionary().unwrap();
             let id = reference
                 .get("UIReferencedControllerIdentifier")
@@ -121,7 +160,12 @@ fn resolve(packages: &BTreeMap<(String, String), Package>) -> Result<()> {
     Ok(())
 }
 
-pub fn link(inputs: &[PathBuf], output: &Path, mut notice: impl FnMut(&Path)) -> Result<()> {
+pub fn link(
+    inputs: &[PathBuf],
+    output: &Path,
+    platform: Option<&str>,
+    mut notice: impl FnMut(&Path),
+) -> Result<()> {
     let mut packages = BTreeMap::new();
     let mut destinations = HashSet::new();
     for src in inputs {
@@ -143,6 +187,11 @@ pub fn link(inputs: &[PathBuf], output: &Path, mut notice: impl FnMut(&Path)) ->
             dest.display()
         );
         let package = read_package(src, dest).with_context(|| src.display().to_string())?;
+        ensure!(
+            platform.is_none_or(|platform| (platform == "macosx") == package.mac),
+            "Storyboard platform mismatch: {}",
+            src.display()
+        );
         packages.insert((locale.to_owned(), name.to_owned()), package);
     }
     resolve(&packages)?;

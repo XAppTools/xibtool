@@ -107,6 +107,88 @@ fn directory_compile_and_invalid_link() {
 }
 
 #[test]
+fn appkit_named_and_standalone_storyboards_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let localized = temp.path().join("Base.lproj");
+    fs::create_dir(&localized).unwrap();
+    let mut inputs = Vec::new();
+    for (fixture, initial, nibbles) in [
+        (
+            "AppKitNamed",
+            "PrimaryWindow",
+            vec!["PrimaryWindow", "Content", "MainMenu"],
+        ),
+        ("AppKitStandalone", "Standalone", vec!["Standalone"]),
+        (
+            "AppKitMultiple",
+            "PrimaryWindow",
+            vec![
+                "PrimaryWindow",
+                "PrimaryWindowSecond",
+                "Content",
+                "ContentSecond",
+                "MainMenu",
+            ],
+        ),
+    ] {
+        let output = localized.join(format!("{fixture}.storyboardc"));
+        let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
+            .args([
+                "--platform",
+                "macosx",
+                "--minimum-deployment-target",
+                "13.0",
+                "--compile",
+            ])
+            .arg(&output)
+            .arg(format!("tests/fixtures/{fixture}.storyboard"))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let index = plist::Value::from_file(output.join("Info.plist")).unwrap();
+        let index = index.as_dictionary().unwrap();
+        assert_eq!(
+            index["NSStoryboardDesignatedEntryPointIdentifier"].as_string(),
+            Some(initial)
+        );
+        let names = index["NSViewControllerIdentifiersToNibNames"]
+            .as_dictionary()
+            .unwrap();
+        for name in nibbles {
+            assert_eq!(names[name].as_string(), Some(name));
+            assert!(output.join(format!("{name}.nib")).is_file());
+        }
+        inputs.push(output);
+    }
+    let app = temp.path().join("App");
+    let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
+        .args(["--platform", "macosx", "--link"])
+        .arg(&app)
+        .args(&inputs)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for input in inputs {
+        let linked = app.join("Base.lproj").join(input.file_name().unwrap());
+        for entry in fs::read_dir(input).unwrap() {
+            let entry = entry.unwrap();
+            assert_eq!(
+                fs::read(entry.path()).unwrap(),
+                fs::read(linked.join(entry.file_name())).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
 fn rejects_broken_tables_before_publishing() {
     let dir = tempfile::tempdir().unwrap();
     compile(

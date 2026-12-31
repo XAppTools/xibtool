@@ -1,20 +1,20 @@
-# xapp-ibtool
+# xibtool
 
-XAppStudio uses this standalone Rust compiler to build iOS Interface Builder resources.
+XAppStudio uses this standalone Rust compiler to build Interface Builder resources.
 
 ## Build and run
 
-Use stable Rust. From the XAppStudio root, run `pwsh -File ./setup-ibtool.ps1`.
+Use stable Rust. From the XAppStudio root, run `pwsh -File ./setup-xibtool.ps1`.
 To build and test from the crate directory or the extracted source package,
 run `cargo build --locked --release` and `cargo test --locked`.
 
 ```text
-xapp-ibtool --compile Panel.nib Panel.xib --minimum-deployment-target 16.0 --module Demo
-xapp-ibtool --compile Launch.storyboardc Launch.storyboard --minimum-deployment-target 16.0 --module Demo
-xapp-ibtool --compilation-directory Build/Base.lproj Base.lproj/Main.storyboard --module Demo
-xapp-ibtool --compilation-directory Build/Base.lproj Base.lproj/Details.storyboard --module Demo
-xapp-ibtool --link App Build/Base.lproj/Main.storyboardc Build/Base.lproj/Details.storyboardc
-xapp-ibtool Main.storyboard --generate-strings-file Main.strings --module Demo
+xibtool --compile Panel.nib Panel.xib --minimum-deployment-target 16.0 --module Demo
+xibtool --compile Launch.storyboardc Launch.storyboard --minimum-deployment-target 16.0 --module Demo
+xibtool --compilation-directory Build/Base.lproj Base.lproj/Main.storyboard --module Demo
+xibtool --compilation-directory Build/Base.lproj Base.lproj/Details.storyboard --module Demo
+xibtool --link App Build/Base.lproj/Main.storyboardc Build/Base.lproj/Details.storyboardc
+xibtool Main.storyboard --generate-strings-file Main.strings --module Demo
 ```
 
 Choose a new output path. Options can precede or follow the input. Supply
@@ -22,10 +22,11 @@ Choose a new output path. Options can precede or follow the input. Supply
 `--minimum-deployment-target` to select the layout rules. The compiler
 targets iOS 15 and later. Use `--warnings` to see additional diagnostics.
 
-Use one action per invocation. Use `--compilation-directory` to derive
+Use one action per invocation. To verify a document without writing a
+resource, specify diagnostic flags without an action. Use `--compilation-directory` to derive
 the output name from one input. Pass the localization directory explicitly.
 Use `--link` to publish flat storyboard packages together. The linker
-checks the index, controller NIB names and archive headers. It resolves
+checks the index, controller NIB names and archive headers, tables and references. It resolves
 references in the same localization, then Base.lproj, then the resource
 root. Include the target storyboard even if the source refers only to
 its initial controller. UIKit resolves references with a bundle ID at
@@ -37,6 +38,107 @@ Text views that share a short string can share the first translation key.
 For build logs, use `--output-format human-readable-text` with `--errors`,
 `--warnings` and `--notices`. The iOS platforms are `iphoneos` and
 `iphonesimulator`.
+
+## macOS AppKit XIB files
+
+Select `--platform macosx` or use a document with
+`targetRuntime="MacOSX.Cocoa"`. If you supply a target device, use `mac`.
+
+```text
+xibtool --platform macosx --compile MainMenu.nib MainMenu.xib --module Demo
+xibtool --platform macosx --generate-strings-file MainMenu.strings MainMenu.xib
+```
+
+The AppKit compiler writes a binary NSKeyedArchiver NIB for these objects:
+
+- File's Owner, First Responder and Application placeholders.
+- Custom objects and their outlet and action connections.
+- Main, Apple, Services, Window and Help menus, nested menus, separators,
+  keyboard equivalents and modifier masks.
+- Menu title localization, imported translations and companion strings.
+- NSWindow and NSPanel templates with content views, window styles,
+  visibility, geometry, backed windows, and frame autosave names.
+- NSView, rounded push buttons, regular-square checkboxes, radio buttons,
+  and their cells.
+- Text fields with text, editability, standard system fonts and named
+  System colors.
+- Determinate progress bars and indeterminate progress indicators with
+  regular or small control sizes and numeric ranges.
+- Standard NSViewController objects with a connected NSView in XIB files.
+- View hierarchies, autoresizing, explicit layout priorities and constraints
+  between supported views. Use File's Owner and outlets to connect a window
+  to its NSWindowController and a view to its NSViewController.
+- Basic Cocoa bindings with typed string, Boolean and integer options.
+  A chained binding can refer to an earlier binding on the same object.
+
+The graph fields follow the keyed MainMenu archives published by
+[LibreOffice](https://github.com/LibreOffice/core/blob/libreoffice-24.8.0.3/vcl/osx/res/MainMenu.nib/keyedobjects.nib)
+and [Angband](https://github.com/angband/angband/blob/master/src/cocoa/en.lproj/MainMenu.nib).
+The paired source and keyed archive files in TextMate's git.tmbundle for
+[CompareBranches](https://github.com/textmate/git.tmbundle/tree/master/Support/nibs/CompareBranches.nib)
+and [RevisionSelector](https://github.com/textmate/git.tmbundle/tree/master/Support/nibs/RevisionSelector.nib)
+establish desktop view, control, window, layout and constraint fields.
+The private macOS reference workflow captures the corresponding Apple
+NIBArchive graphs for checkboxes, radio buttons, progress indicators
+and standard view controllers with Xcode 26.6.
+The offline tests decode the object graph. They check owner identity,
+connections, menus, modifiers, localization, window geometry, controls,
+layout attributes and constraint references. They do not measure Apple byte
+equality or runtime loading. Swift custom-class resolution and AppKit session
+loading require validation with the AppKit runtime.
+
+Run the macOS validation script with Xcode selected and an active desktop
+session to compare fresh Apple and local archives using NSNib.
+
+```sh
+cargo build --locked --offline
+sh tests/appkit-reference.sh target/debug/xibtool
+```
+
+Additional window position modes, independent controller objects, custom
+views, nonrounded button types, additional controls, layout guides,
+non-System color spaces, named fonts, nonempty placeholders, specialized
+binding controllers and nested binding options,
+runtime attributes and storyboard archives require additional reference
+formats. The compiler rejects unsupported objects and properties before
+publishing any output. Cocoa Touch compiler modes apply to iOS only.
+
+## iOS 26 and 27
+
+Use the deployment target for your app. For Xcode 27 commands, the
+compiler accepts the local Cocoa Touch mode described in the
+[Xcode 27 release notes](https://developer.apple.com/documentation/xcode-release-notes/xcode-27-release-notes).
+Both `toolchain` and `simulator` select local archive encodings. Neither
+starts a simulator. Only flattened output is supported. For documents
+with `toolsVersion`, the default for target 26 uses the object classes
+to choose between the two layouts. Target 27 uses the toolchain layout.
+This approximates the observed Apple builds. An explicit mode takes
+precedence. Minimal documents without `toolsVersion` keep the original
+layout unless you select a mode.
+
+```text
+xibtool --minimum-deployment-target 26.0 --module Demo --compilation-directory Build/Base.lproj --companion-strings-file it:Italian.strings Main.storyboard
+xibtool --minimum-deployment-target 27.0 --cocoatouch-compiler-mode toolchain --flatten YES --module Demo --compile Panel.nib Panel.xib
+xibtool --localizable-strings --output-format xml1 --module Demo Panel.xib
+xibtool --warnings --errors --output-format binary1 Panel.xib
+```
+
+Use `--import-strings-file Italian.strings` with `--compile` to apply
+translations directly. Use UTF-8, UTF-16 with a byte order mark, or a
+string dictionary in an XML or binary plist. Missing keys retain the
+source text.
+
+Use `--reference-external-strings-file` to emit localization references
+outside Base.lproj. For companion files, put the output in Base.lproj.
+Repeat `--companion-strings-file` once per locale. The compiler copies
+each file to the sibling locale directory and uses the output stem.
+It rejects duplicate locales and existing files.
+
+Use `--localizable-strings` to inspect the nonempty translations from
+the compiled graph by object ID and property. This action defaults to XML.
+For structured diagnostics, select `xml1` or `binary1` explicitly. Read
+the plist from standard output and check the exit code. Diagnostic types
+identify severity. Apple-specific diagnostic codes are unavailable.
 
 ## Supported resources
 
@@ -50,10 +152,17 @@ For build logs, use `--output-format human-readable-text` with `--errors`,
 - Use layout guides, constraints, priorities, size variations, fonts,
   asset colors, system images and runtime attributes. Put the document
   in Base.lproj for localizable strings.
-- Vary alpha, clipping, label line counts, highlighted images and optional
-  constraint priorities by size class. Keep priorities below 1000 in
+- In minimal documents without Xcode metadata, vary alpha, clipping, label line counts, highlighted images and optional
+  constraint priorities by size class. Vary content mode, plain text
+  alignment, user interaction, multiple touches, subview resizing and
+  context clearing. Use directional margins for adaptive leading and
+  trailing insets. Keep priorities below 1000 in
   all classes when they vary. Configure symbol size and weight with
   a system font. Assign accessibility identifiers to menus and commands.
+- With `toolsVersion` on targets 26 and 27, use `--warnings` to see
+  inline variations that Apple omits. These include the label settings
+  above, the highlighted flag on images and changes to constraint
+  priority. Keyed children and changes to constraint constants can survive.
 - Launch screens require one standard controller. Remove custom classes,
   connections and runtime attributes. The compiler retains
   the launch filenames and supports FlutterViewController in Main.storyboard.
@@ -66,13 +175,94 @@ The Windows tests check file structure. Validate the final UI on iOS.
 
 ## Tests
 
-Run `cargo test --locked --offline --profile windows -p xibtool` from the
-workspace. The tests compare reference fingerprints and decode the four
+Run `cargo test --locked --offline` from the crate directory. The tests compare reference fingerprints and decode the four
 NIB tables independently. They follow object references and view links.
 
 The archive tests check controller guide attachments and constraint order.
 See the [reference comparison](https://github.com/XAppTools/XAppStudio/blob/main/docs/ios-resource-compilers.md#reference-comparison)
 for nested cell archives, key ordering and remaining trait set differences.
+
+### Compare Apple output
+
+Use Python 3.9 or later. Run each capture on a Mac with the matching
+Xcode selected. Use a new directory for each capture. Copy the reference
+directories to the test host. Use the same checkout on both hosts.
+
+~~~text
+python3 tests/compare_apple.py target/apple26 --capture 26.0
+python3 tests/compare_apple.py target/apple27 --capture 27.0
+cargo build --locked --offline
+python3 tests/compare_apple.py target/apple26 --compiler target/debug/xibtool
+python3 tests/compare_apple.py target/apple27 --compiler target/debug/xibtool
+~~~
+
+On Windows, use python and append .exe to the compiler path. The comparison
+checks source hashes and reports missing, extra and different files.
+A byte difference fails the check even if plist values match. Local tests
+decode adaptive properties on both targets. Run the app in UIKit to
+verify loading, rendering and interaction.
+
+### Check UIKit on a simulator
+
+On an Apple Silicon Mac, install the matching iPhone simulator runtime.
+Run each command with the corresponding Xcode selected.
+
+~~~text
+python3 tests/simulator.py 26.0 target/debug/xibtool
+python3 tests/simulator.py 27.0 target/debug/xibtool
+~~~
+
+The check creates a temporary simulator. It loads Panel, Adaptive and
+Launch from separate apps built with Apple and local resources. It
+compares view types, dimensions and label properties. It deletes the
+simulator when the check ends. To test an existing directory of compiled
+resources, replace the compiler argument with `--resources DIRECTORY`.
+
+### Measured compatibility
+
+With Xcode 26.6 (17F113) and 27.1 (27A9275), the seven local documents
+produced 17 identical files per target. The comparison adds missing
+document metadata, dependencies and first responders to copies of the
+inputs before it runs either compiler. On iOS 26.5 and 27.1, UIKit loaded
+fresh Apple builds and captured copies of Panel, Adaptive and Launch.
+The Windows compiler produced the same bytes. This check covers loading
+and the properties read by the probe. It does not cover interaction or
+physical devices.
+
+The extended comparison uses the 70 top-level documents in
+[StoryboardSample](https://github.com/matinzd/paron/tree/156add9923a96571c189013853c0119b779c4a3c/fixtures/StoryboardSample).
+Use the selected Xcode for capture, then copy the entire corpus directory
+to the local host. Repeat with target 27.0 and a separate directory.
+
+~~~text
+python3 tests/compare_corpus.py target/corpus26 --capture path/to/StoryboardSample --target 26.0
+python3 -B tests/compare_corpus.py target/corpus26 --compiler target/debug/xibtool
+~~~
+
+| Target | Identical files | Different NIBs | Equal plists with different bytes | Local only |
+| --- | ---: | ---: | ---: | ---: |
+| 26.0 | 381 / 399 | 18 | 0 | 3 |
+| 27.0 | 398 / 402 | 4 | 0 | 0 |
+
+On each target, 20 of the 22 XIB files matched. Storyboard bundles
+matched in 361 of 377 files on target 26 and 378 of 380 on target 27.
+The simulator encoder shares font descriptors between list cells.
+It adjusts directional margins for indentation and reserves space for
+accessories. The buttons and both table row scenes now match target 26.
+
+In simulator mode, segmented controls store their segments in nested
+views in document order. Toolchain mode places the selected segment last
+in the drawing order. Both modes keep the logical segment order.
+
+Both strict comparisons fail. Xcode 26.6 reported an internal error for
+Missing.storyboard. The local compiler produced three files for it.
+All 47 reference indexes on 26 and 48 on 27 match byte for byte.
+On 26, differences remain in control layout, colors, fonts, cells,
+constraints and trait storage. The simulator layout estimates system
+text sizes for explicit lines. It does not measure glyphs for wrapping.
+On 27, SizeClasses.xib, SizeClasses.storyboard and Variations.storyboard
+have different NSSet member order. Colours.xib shares an NSShadow that
+Xcode encodes twice. The comparison counts each difference as a failure.
 
 ## License notice
 

@@ -170,6 +170,80 @@ fn view_nib(view: Node<'_, '_>, name: &str, options: Options<'_>) -> Result<Comp
     write(&mut archive, name.into())
 }
 
+fn view_controller(
+    archive: &mut Archive,
+    content: Node<'_, '_>,
+    view_name: &str,
+    view_uuid: &str,
+    parent: usize,
+    options: Options<'_>,
+) -> Result<usize> {
+    attributes(
+        content,
+        &[
+            "sceneMemberID",
+            "customClass",
+            "customModule",
+            "customModuleProvider",
+            "storyboardIdentifier",
+        ],
+    )?;
+    let class_name = class_name(content, "NSViewController", options)?;
+    let nib_name = archive.string(view_name);
+    let table = archive.object(
+        &["NSDictionary", "NSObject"],
+        [
+            ("NS.keys", Value::Array(Vec::new())),
+            ("NS.objects", Value::Array(Vec::new())),
+        ],
+    );
+    let scene_uuid = archive.string(view_uuid);
+    let mut fields = vec![
+        ("NSNibName", nib_name),
+        ("NSExternalObjectsTableForViewLoading", reference(table)),
+        ("showSeguePresentationStyle", 0u64.into()),
+        ("uniqueIdentifierForStoryboardCompilation", scene_uuid),
+    ];
+    if let Some(identifier) = content.attribute("storyboardIdentifier") {
+        fields.push(("NSStoryboardIdentifier", archive.string(identifier)));
+        if class_name != "NSViewController" {
+            fields.push((
+                "connectionsRequireClassSwapperForStoryboardCompilation",
+                true.into(),
+            ));
+        }
+    }
+    let object = if class_name == "NSViewController" {
+        archive.object(&["NSViewController", "NSObject"], fields)
+    } else {
+        let class_name = archive.string(&class_name);
+        let original = archive.string("NSViewController");
+        fields.extend([
+            ("NSClassName", class_name),
+            ("NSOriginalClassName", original),
+        ]);
+        archive.object(&["NSClassSwapper", "NSObject"], fields)
+    };
+    archive.parents.push((object, parent));
+    Ok(object)
+}
+
+fn standalone_nib(
+    content: Node<'_, '_>,
+    view_name: &str,
+    view_uuid: &str,
+    name: &str,
+    options: Options<'_>,
+) -> Result<CompiledFile> {
+    let mut archive = new_archive();
+    let root = archive.root;
+    let controller = view_controller(&mut archive, content, view_name, view_uuid, root, options)?;
+    outlet(&mut archive, root, controller, "sceneController");
+    let storyboard = placeholder(&mut archive);
+    outlet(&mut archive, controller, storyboard, "storyboard");
+    write(&mut archive, name.into())
+}
+
 fn window_nib(
     controller: Node<'_, '_>,
     content: Node<'_, '_>,
@@ -179,16 +253,7 @@ fn window_nib(
     name: &str,
     options: Options<'_>,
 ) -> Result<CompiledFile> {
-    attributes(controller, &["sceneMemberID"])?;
-    attributes(
-        content,
-        &[
-            "sceneMemberID",
-            "customClass",
-            "customModule",
-            "customModuleProvider",
-        ],
-    )?;
+    attributes(controller, &["sceneMemberID", "storyboardIdentifier"])?;
     let window =
         views::child(controller, "window", "window").context("Missing storyboard window")?;
     let frame = views::rect(
@@ -220,39 +285,17 @@ fn window_nib(
     let class = archive.class(&["NSWindowTemplate", "NSObject"]);
     window_fields.insert("$class".into(), reference(class));
     archive.objects[window_id] = Value::Dictionary(window_fields);
-    let class_name = class_name(content, "NSViewController", options)?;
-    let nib_name = archive.string(view_name);
-    let table = archive.object(
-        &["NSDictionary", "NSObject"],
-        [
-            ("NS.keys", Value::Array(Vec::new())),
-            ("NS.objects", Value::Array(Vec::new())),
-        ],
-    );
-    let scene_uuid = archive.string(view_uuid);
-    let fields = [
-        ("NSNibName", nib_name),
-        ("NSExternalObjectsTableForViewLoading", reference(table)),
-        ("showSeguePresentationStyle", 0u64.into()),
-        ("uniqueIdentifierForStoryboardCompilation", scene_uuid),
-    ];
-    let view_controller = if class_name == "NSViewController" {
-        archive.object(&["NSViewController", "NSObject"], fields)
-    } else {
-        let class_name = archive.string(&class_name);
-        let original = archive.string("NSViewController");
-        archive.object(
-            &["NSClassSwapper", "NSObject"],
-            fields.into_iter().chain([
-                ("NSClassName", class_name),
-                ("NSOriginalClassName", original),
-            ]),
-        )
-    };
-    archive.parents.push((view_controller, window_id));
+    let view_controller = view_controller(
+        &mut archive,
+        content,
+        view_name,
+        view_uuid,
+        window_id,
+        options,
+    )?;
     let uuid = archive.string(controller_uuid);
     let class = archive.class(&["NSWindowController", "NSObject"]);
-    archive.objects[controller_id] = Value::Dictionary(dictionary([
+    let mut controller_fields = dictionary([
         ("$class", reference(class)),
         ("IBWindowTemplate", reference(window_id)),
         (
@@ -261,7 +304,14 @@ fn window_nib(
         ),
         ("showSeguePresentationStyle", 0u64.into()),
         ("uniqueIdentifierForStoryboardCompilation", uuid),
-    ]));
+    ]);
+    if let Some(identifier) = controller.attribute("storyboardIdentifier") {
+        controller_fields.insert(
+            "explicitStoryboardIdentifier".into(),
+            archive.string(identifier),
+        );
+    }
+    archive.objects[controller_id] = Value::Dictionary(controller_fields);
     outlet(&mut archive, root, controller_id, "sceneController");
     let view_storyboard = placeholder(&mut archive);
     outlet(&mut archive, view_controller, view_storyboard, "storyboard");
@@ -350,17 +400,18 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
         .attribute("initialViewController")
         .context("Missing AppKit initial controller")?;
     ensure!(
-        windows.contains_key(initial),
-        "AppKit initial controller must be a window controller"
+        windows.contains_key(initial) || views.contains_key(initial),
+        "Missing AppKit initial controller"
     );
     let mut files = Vec::new();
     let mut names = Dictionary::new();
     let mut uuids = Dictionary::new();
     let mut index = Dictionary::new();
+    // Apple indexes retain this menu name even in standalone controller files.
+    index.insert("NSStoryboardMainMenu".into(), "MainMenu".into());
     if let Some((group, app)) = application_scene {
         files.push(application(group, app, options)?);
         names.insert("MainMenu".into(), "MainMenu".into());
-        index.insert("NSStoryboardMainMenu".into(), "MainMenu".into());
     }
     let mut used_views = BTreeSet::new();
     for (window_id, (controller, controller_uuid)) in windows {
@@ -407,7 +458,14 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
         );
         let view_name = format!("{view_id}-view-{}", id(view)?);
         let nib_name = format!("NSWindowController-{window_id}");
-        files.push(view_nib(view, &view_name, options)?);
+        let nib_name = controller
+            .attribute("storyboardIdentifier")
+            .map(str::to_owned)
+            .unwrap_or(nib_name);
+        ensure!(
+            !names.contains_key(&nib_name),
+            "Duplicate AppKit storyboard identifier {nib_name}"
+        );
         files.push(window_nib(
             controller,
             *content,
@@ -426,10 +484,43 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
         names.insert(nib_name.clone(), nib_name.clone().into());
         uuids.insert(nib_name, controller_uuid.into());
     }
-    ensure!(
-        used_views.len() == views.len(),
-        "Unsupported standalone AppKit view controller scene"
-    );
+    for (view_id, (content, view_uuid)) in views {
+        let view =
+            views::child(content, "view", "view").context("Missing storyboard controller view")?;
+        ensure!(
+            content
+                .children()
+                .filter(Node::is_element)
+                .all(|n| n == view),
+            "Unsupported AppKit view controller feature"
+        );
+        let view_name = format!("{view_id}-view-{}", id(view)?);
+        files.push(view_nib(view, &view_name, options)?);
+        if content.attribute("storyboardIdentifier").is_some()
+            || !used_views.contains(view_id)
+            || view_id == initial
+        {
+            let name = content
+                .attribute("storyboardIdentifier")
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("NSViewController-{view_id}"));
+            ensure!(
+                !names.contains_key(&name),
+                "Duplicate AppKit storyboard identifier {name}"
+            );
+            files.push(standalone_nib(
+                content, &view_name, &view_uuid, &name, options,
+            )?);
+            if view_id == initial {
+                index.insert(
+                    "NSStoryboardDesignatedEntryPointIdentifier".into(),
+                    name.clone().into(),
+                );
+            }
+            names.insert(name.clone(), name.clone().into());
+            uuids.insert(name, view_uuid.into());
+        }
+    }
     index.insert("NSStoryboardVersion".into(), 1u64.into());
     index.insert(
         "NSViewControllerIdentifiersToNibNames".into(),

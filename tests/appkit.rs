@@ -395,7 +395,7 @@ fn appkit_window_controls_and_constraints_preserve_archive_identity() {
     assert_eq!(constraints.len(), 4);
     let trailing = object(table, &constraints[1]).as_dictionary().unwrap();
     assert_eq!(trailing["NSRelation"].as_signed_integer(), Some(1));
-    assert_eq!(trailing["NSPriority"].as_real(), Some(750.));
+    assert_eq!(trailing["NSPriority"].as_unsigned_integer(), Some(750));
     assert_eq!(trailing["NSSecondItem"], subviews[0]);
     assert_eq!(&trailing["NSFirstItem"], view_ref);
     let symbolic = object(table, &constraints[3]).as_dictionary().unwrap();
@@ -428,7 +428,7 @@ fn appkit_invalid_layout_features_fail_before_publication() {
             "AppKit constraints require view objects",
         ),
         (
-            source.replace("type=\"push\"", "type=\"check\""),
+            source.replace("type=\"push\"", "type=\"toggle\""),
             "Only rounded, centered push-button cells are supported",
         ),
         (

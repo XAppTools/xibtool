@@ -77,13 +77,11 @@ struct Action {
 
 fn run(args: &Options, log: &mut Diagnostics) -> Result<()> {
     if let Some(dir) = &args.action.link {
-        ensure!(
-            args.platform.as_deref() != Some("macosx"),
-            "AppKit storyboard linking is unsupported"
-        );
-        storyboard::check_target(args.minimum_deployment_target.as_deref())
-            .map_err(anyhow::Error::msg)?;
-        return link::link(&args.input, dir, |path| {
+        if args.platform.as_deref() != Some("macosx") {
+            storyboard::check_target(args.minimum_deployment_target.as_deref())
+                .map_err(anyhow::Error::msg)?;
+        }
+        return link::link(&args.input, dir, args.platform.as_deref(), |path| {
             if args.notices {
                 log.notice(path, "storyboard collegato");
             }
