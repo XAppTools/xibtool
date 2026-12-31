@@ -89,6 +89,7 @@ pub(super) fn is_layout_object(kind: &str) -> bool {
             "window"
                 | "objectController"
                 | "arrayController"
+                | "userDefaultsController"
                 | "windowController"
                 | "viewController"
                 | "constraint"
@@ -302,7 +303,11 @@ impl Archive {
                     self.allocate(element, index)?
                 }
                 ("collectionView", "color", "primaryBackgroundColor")
-                | ("collectionViewFlowLayout", "size", "itemSize") => (),
+                | (
+                    "collectionViewFlowLayout",
+                    "size",
+                    "itemSize" | "headerReferenceSize" | "footerReferenceSize",
+                ) => (),
                 (kind, "viewLayoutGuide", "safeArea" | "layoutMargins") if is_view(kind) => {
                     self.allocate_system_guide(element)?
                 }
@@ -366,6 +371,7 @@ impl Archive {
                             "window"
                                 | "objectController"
                                 | "arrayController"
+                                | "userDefaultsController"
                                 | "viewController"
                                 | "windowController"
                                 | "tabViewItem"
@@ -409,6 +415,10 @@ impl Archive {
                     "NSObject",
                 ],
                 self.binding_controller(node, true)?,
+            ),
+            "userDefaultsController" => (
+                &["NSUserDefaultsController", "NSController", "NSObject"],
+                self.defaults_controller(node)?,
             ),
             "windowController" => (
                 &["NSWindowController", "NSResponder", "NSObject"],
@@ -792,12 +802,12 @@ impl Archive {
         )?;
         let animation = match node.attribute("animationBehavior").unwrap_or("default") {
             "default" => 0u64,
+            "none" => 2,
             "documentWindow" => 3,
+            "utilityWindow" => 4,
+            "alertPanel" => 5,
             other => bail!("Unsupported AppKit window animation behavior {other}"),
         };
-        // Apple archives use the same window template flags for both explicit
-        // tooltip-on-inactive settings. The AppKit runtime applies its default.
-        boolean(node, "allowsToolTipsWhenApplicationIsInactive", false)?;
         let explicit_class = node.attribute("customClass");
         let class = explicit_class.unwrap_or("NSWindow");
         ensure!(!class.is_empty(), "Empty AppKit window class");
@@ -861,6 +871,7 @@ impl Archive {
             ("deferred", true, false, 29),
             ("oneShot", false, false, 28),
             ("visibleAtLaunch", true, false, 27),
+            ("allowsToolTipsWhenApplicationIsInactive", true, false, 13),
             ("hasShadow", true, true, 12),
             ("autorecalculatesKeyViewLoop", true, false, 11),
         ] {
@@ -868,9 +879,7 @@ impl Archive {
                 flags |= 1 << bit;
             }
         }
-        let mut center_x = false;
-        let mut center_y = false;
-        if let Some(mask) = child(node, "windowPositionMask", "initialPositionMask") {
+        let struts = if let Some(mask) = child(node, "windowPositionMask", "initialPositionMask") {
             attributes(
                 mask,
                 &["key", "leftStrut", "rightStrut", "topStrut", "bottomStrut"],
@@ -879,34 +888,33 @@ impl Archive {
                 !mask.children().any(|n| n.is_element()),
                 "Unexpected window position mask contents"
             );
-            let struts = [
+            [
                 boolean(mask, "leftStrut", false)?,
                 boolean(mask, "rightStrut", false)?,
                 boolean(mask, "topStrut", false)?,
                 boolean(mask, "bottomStrut", false)?,
-            ];
-            // The paired modern archives establish the default left/bottom
-            // position and the all-struts mode. Other modes need references.
-            match struts {
-                [true, true, true, true] => flags |= 0x0078_0000,
-                [true, false, false, true] | [false, false, false, false] => (),
-                [true, false, false, false] => {
-                    flags |= 0x0068_2000;
-                    center_y = true;
-                }
-                [false, true, false, false] => {
-                    flags |= 0x0070_2000;
-                    center_y = true;
-                }
-                [false, false, true, false] => {
-                    flags |= 0x0038_2000;
-                    center_x = true;
-                }
-                [false, false, false, true] => {
-                    flags |= 0x0058_2000;
-                    center_x = true;
-                }
-                _ => bail!("Unsupported AppKit window-position struts"),
+            ]
+        } else {
+            [false; 4]
+        };
+        let [left, right, top, bottom] = struts;
+        let center_x = !left && !right;
+        let center_y = !top && !bottom;
+        // Captured Apple templates use both axis bits for centered or
+        // flexible placement, and one for the corresponding fixed edge.
+        // The conventional left/bottom anchor uses the legacy zero mask.
+        if struts != [true, false, false, true] {
+            if left || center_x {
+                flags |= 1 << 19;
+            }
+            if right || center_x {
+                flags |= 1 << 20;
+            }
+            if top || center_y {
+                flags |= 1 << 21;
+            }
+            if bottom || center_y {
+                flags |= 1 << 22;
             }
         }
         if flags & (1 << 27) != 0 {
@@ -941,12 +949,6 @@ impl Archive {
         let mut frame =
             rect(child(node, "rect", "contentRect").context("Missing window contentRect")?)?;
         let screen = rect(child(node, "rect", "screenRect").context("Missing window screenRect")?)?;
-        if child(node, "windowPositionMask", "initialPositionMask").is_none() {
-            // Apple centers XIB and storyboard windows with the default position mask.
-            center_x = true;
-            center_y = true;
-            flags |= 0x0078_2000;
-        }
         if center_x {
             frame[0] = screen[0] + (screen[2] - frame[2]) / 2.;
         }
@@ -1010,12 +1012,7 @@ impl Archive {
         ]);
         fields.insert(
             "NSWindowSubtitle".into(),
-            self.localizable(
-                node,
-                "subtitle",
-                node.attribute("subtitle").unwrap_or(""),
-                options,
-            ),
+            self.string(node.attribute("subtitle").unwrap_or("")),
         );
         if animation != 0 {
             fields.insert("NSWindowAnimationBehavior".into(), animation.into());

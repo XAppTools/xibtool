@@ -1176,3 +1176,167 @@ fn appkit_accessibility_multiple_attributes_keep_separate_connectors() {
         );
     }
 }
+#[test]
+fn appkit_window_position_masks_follow_all_apple_reference_combinations() {
+    // All sixteen captured source combinations with the source position
+    // {20,30}, content size {300,180} and design screen {1920,1080}.
+    let masks = [
+        0x60782800, 0x60682800, 0x60702800, 0x60782800, 0x60382800, 0x60282800, 0x60302800,
+        0x60382800, 0x60582800, 0x60002800, 0x60502800, 0x60582800, 0x60782800, 0x60682800,
+        0x60702800, 0x60782800,
+    ];
+    for (index, expected) in masks.into_iter().enumerate() {
+        let table = compile_path(&format!(
+            "tests/fixtures/AppKitExtendedWindowMask{index}.xib"
+        ));
+        let window = objects(&table, "NSWindowTemplate")[0];
+        let x = if index & 3 == 0 { 810 } else { 20 };
+        let y = if index & 12 == 0 { 450 } else { 30 };
+        let frame = format!("{{{{{x}, {y}}}, {{300, 180}}}}");
+        assert_eq!(window["NSWTFlags"].as_unsigned_integer(), Some(expected));
+        assert_eq!(
+            object(&table, &window["NSWindowRect"]).as_string(),
+            Some(frame.as_str())
+        );
+    }
+    for (name, behavior) in [("none", 2), ("utilityWindow", 4), ("alertPanel", 5)] {
+        let table = compile_path(&format!(
+            "tests/fixtures/AppKitExtendedWindowAnimation{name}.xib"
+        ));
+        assert_eq!(
+            objects(&table, "NSWindowTemplate")[0]["NSWindowAnimationBehavior"]
+                .as_unsigned_integer(),
+            Some(behavior)
+        );
+    }
+}
+
+#[test]
+fn appkit_extended_controller_flags_and_prototype_size_follow_reference() {
+    let table = compile_path("tests/fixtures/AppKitExtendedObjectBindingManual.xib");
+    let controller = objects(&table, "NSObjectController")[0];
+    assert!(!controller.contains_key("NSEditable"));
+    assert!(!controller.contains_key("NSAutomaticallyPreparesContent"));
+    let table = compile_path("tests/fixtures/AppKitExtendedArrayBindingFlags.xib");
+    let controller = objects(&table, "NSArrayController")[0];
+    assert!(!controller.contains_key("NSAvoidsEmptySelection"));
+    assert!(!controller.contains_key("NSPreservesSelection"));
+    assert!(!controller.contains_key("NSSelectsInsertedObjects"));
+    assert!(!controller.contains_key("NSClearsFilterPredicateOnInsertion"));
+    assert_eq!(
+        controller["NSFilterRestrictsInsertion"].as_boolean(),
+        Some(true)
+    );
+    let table = compile_path("tests/fixtures/AppKitExtendedObjectBindingClass.xib");
+    let controller = objects(&table, "NSObjectController")[0];
+    assert_eq!(
+        object(&table, &controller["NSObjectClassName"]).as_string(),
+        Some("NSString")
+    );
+    let table = compile_path("tests/fixtures/AppKitExtendedTablePrototypeLarge.xib");
+    let prototype = objects(&table, "NSTableCellView")[0];
+    assert_eq!(
+        object(&table, &prototype["NSFrame"]).as_string(),
+        Some("{{11, 1}, {309, 28}}")
+    );
+}
+#[test]
+fn appkit_extended_scroll_tab_collection_and_binding_graphs() {
+    for (name, flags, clip_size, horizontal, vertical) in [
+        ("ScrollBezelH", 198818, "{178, 98}", true, false),
+        ("ScrollBezelV", 198738, "{161, 98}", false, true),
+        ("ScrollLineBoth", 198897, "{161, 81}", true, true),
+        ("ScrollLineV", 198737, "{161, 98}", false, true),
+        ("ScrollNoneBoth", 198896, "{163, 83}", true, true),
+        ("ScrollNoneH", 198816, "{180, 83}", true, false),
+        ("ScrollNoScollers", 198656, "{180, 100}", false, false),
+    ] {
+        let table = compile_path(&format!("tests/fixtures/AppKitExtended{name}.xib"));
+        let scroll = objects(&table, "NSScrollView")[0];
+        let clip = object(&table, &scroll["NSContentView"])
+            .as_dictionary()
+            .unwrap();
+        let size = clip
+            .get("NSFrameSize")
+            .or_else(|| clip.get("NSFrame"))
+            .unwrap();
+        assert!(
+            object(&table, size)
+                .as_string()
+                .unwrap()
+                .contains(clip_size)
+        );
+        assert_eq!(scroll["NSsFlags"].as_unsigned_integer(), Some(flags));
+        assert_eq!(scroll.contains_key("NSHScroller"), horizontal);
+        assert_eq!(scroll.contains_key("NSVScroller"), vertical);
+    }
+    for (style, flags, frame) in [
+        ("bottomTabsBezelBorder", 2, "{{10, 7}, {160, 62}}"),
+        ("noTabsBezelBorder", 4, "{{10, 7}, {160, 80}}"),
+        ("noTabsLineBorder", 5, "{{1, 1}, {178, 98}}"),
+        ("noTabsNoBorder", 6, "{180, 100}"),
+    ] {
+        let table = compile_path(&format!("tests/fixtures/AppKitExtendedTab{style}.xib"));
+        let tabs = objects(&table, "NSTabView")[0];
+        assert_eq!(tabs["NSTvFlags"].as_unsigned_integer(), Some(flags));
+        let selected = object(&table, &tabs["NSNextKeyView"])
+            .as_dictionary()
+            .unwrap();
+        let size = selected
+            .get("NSFrameSize")
+            .or_else(|| selected.get("NSFrame"))
+            .unwrap();
+        assert_eq!(object(&table, size).as_string(), Some(frame));
+    }
+    let table = compile_path("tests/fixtures/AppKitExtendedCollectionHorizontal.xib");
+    assert_eq!(
+        objects(&table, "NSCollectionViewFlowLayout")[0]["NSScrollDirection"].as_unsigned_integer(),
+        Some(1)
+    );
+    let table = compile_path("tests/fixtures/AppKitExtendedCollectionHeader.xib");
+    let flow = objects(&table, "NSCollectionViewFlowLayout")[0];
+    for (key, size) in [
+        ("NSHeaderReferenceSize", "{100, 20}"),
+        ("NSFooterReferenceSize", "{100, 16}"),
+    ] {
+        let value = object(&table, &flow[key]).as_dictionary().unwrap();
+        assert_eq!(object(&table, &value["NS.sizeval"]).as_string(), Some(size));
+    }
+    let table = compile_path("tests/fixtures/AppKitExtendedCollectionSelection.xib");
+    let collection = objects(&table, "NSCollectionView")[0];
+    assert_eq!(
+        collection["NSAllowsMultipleSelection"].as_boolean(),
+        Some(true)
+    );
+    assert_eq!(
+        collection["NSAvoidsEmptySelection"].as_boolean(),
+        Some(true)
+    );
+    for name in ["BindingReal", "BindingDictionary", "UserDefaultsBinding"] {
+        let table = compile_path(&format!("tests/fixtures/AppKitExtended{name}.xib"));
+        let binding = objects(&table, "NSNibBindingConnector")[0];
+        let options = object(&table, &binding["NSOptions"])
+            .as_dictionary()
+            .unwrap();
+        let value = object(&table, &options["NS.objects"].as_array().unwrap()[0]);
+        match name {
+            "BindingReal" => assert_eq!(value.as_real(), Some(12.5)),
+            "BindingDictionary" => {
+                let dictionary = value.as_dictionary().unwrap();
+                assert_eq!(class(&table, dictionary), "NSDictionary");
+                assert_eq!(
+                    object(&table, &dictionary["NS.objects"].as_array().unwrap()[0]).as_string(),
+                    Some("Empty")
+                );
+            }
+            "UserDefaultsBinding" => {
+                let controller = object(&table, &binding["NSDestination"])
+                    .as_dictionary()
+                    .unwrap();
+                assert_eq!(class(&table, controller), "NSUserDefaultsController");
+                assert_eq!(controller["NSSharedInstance"].as_boolean(), Some(true));
+            }
+            _ => unreachable!(),
+        }
+    }
+}

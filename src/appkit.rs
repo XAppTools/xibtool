@@ -705,54 +705,8 @@ impl Archive {
                     && dictionaries.next().is_none(),
                 "Unsupported AppKit binding options"
             );
-            attributes(options, &["key"])?;
-            let mut keys = Vec::new();
-            let mut values = Vec::new();
-            let mut seen = BTreeSet::new();
-            for entry in options.children().filter(Node::is_element) {
-                let key = entry
-                    .attribute("key")
-                    .filter(|s| !s.is_empty())
-                    .context("AppKit binding option without key")?;
-                ensure!(seen.insert(key), "Duplicate AppKit binding option {key}");
-                ensure!(
-                    !entry.children().any(|n| n.is_element()),
-                    "Unsupported nested binding option {key}"
-                );
-                let value = match entry.tag_name().name() {
-                    "string" => {
-                        attributes(entry, &["key"])?;
-                        self.string(entry.text().unwrap_or(""))
-                    }
-                    "bool" => {
-                        attributes(entry, &["key", "value"])?;
-                        ensure!(
-                            entry.attribute("value").is_some(),
-                            "Missing Boolean binding option value"
-                        );
-                        reference(self.add(boolean(entry, "value", false)?.into()))
-                    }
-                    "integer" => {
-                        attributes(entry, &["key", "value"])?;
-                        let number = entry
-                            .attribute("value")
-                            .context("Missing integer binding option value")?
-                            .parse::<i64>()?;
-                        reference(self.add(number.into()))
-                    }
-                    other => bail!("Unsupported AppKit binding option type {other}"),
-                };
-                keys.push(self.string(key));
-                values.push(value);
-            }
-            let options = self.object(
-                &["NSDictionary", "NSObject"],
-                [
-                    ("NS.keys", Value::Array(keys)),
-                    ("NS.objects", Value::Array(values)),
-                ],
-            );
-            fields.push(("NSOptions", reference(options)));
+            let options = self.binding_dictionary(options)?;
+            fields.push(("NSOptions", options));
         }
         if let Some(previous) = node.attribute("previousBinding") {
             let (id, owner) = *self
@@ -774,6 +728,70 @@ impl Archive {
         }
         self.connections.push(connection);
         Ok(())
+    }
+
+    fn binding_dictionary(&mut self, node: Node<'_, '_>) -> Result<Value> {
+        attributes(node, &["key"])?;
+        let mut keys = Vec::new();
+        let mut values = Vec::new();
+        let mut seen = BTreeSet::new();
+        for entry in node.children().filter(Node::is_element) {
+            let key = entry
+                .attribute("key")
+                .filter(|s| !s.is_empty())
+                .context("AppKit binding option without key")?;
+            ensure!(seen.insert(key), "Duplicate AppKit binding option {key}");
+            let kind = entry.tag_name().name();
+            ensure!(
+                kind == "dictionary" || !entry.children().any(|child| child.is_element()),
+                "Unexpected nested AppKit binding option {key}"
+            );
+            let value = match kind {
+                "dictionary" => self.binding_dictionary(entry)?,
+                "string" => {
+                    attributes(entry, &["key"])?;
+                    self.string(entry.text().unwrap_or(""))
+                }
+                "bool" => {
+                    attributes(entry, &["key", "value"])?;
+                    ensure!(
+                        entry.attribute("value").is_some(),
+                        "Missing Boolean binding option value"
+                    );
+                    reference(self.add(boolean(entry, "value", false)?.into()))
+                }
+                "integer" => {
+                    attributes(entry, &["key", "value"])?;
+                    let number = entry
+                        .attribute("value")
+                        .context("Missing integer binding option value")?
+                        .parse::<i64>()?;
+                    reference(self.add(number.into()))
+                }
+                "real" => {
+                    attributes(entry, &["key", "value"])?;
+                    let number = entry
+                        .attribute("value")
+                        .context("Missing real binding option value")?
+                        .parse::<f64>()?;
+                    ensure!(
+                        number.is_finite(),
+                        "Invalid real binding option value {key}"
+                    );
+                    reference(self.add(Value::Real(number)))
+                }
+                other => bail!("Unsupported AppKit binding option type {other}"),
+            };
+            keys.push(self.string(key));
+            values.push(value);
+        }
+        Ok(reference(self.object(
+            &["NSDictionary", "NSObject"],
+            [
+                ("NS.keys", Value::Array(keys)),
+                ("NS.objects", Value::Array(values)),
+            ],
+        )))
     }
 }
 

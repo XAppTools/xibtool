@@ -57,36 +57,44 @@ The AppKit compiler writes a binary NSKeyedArchiver NIB for these objects:
   keyboard equivalents and modifier masks.
 - Menu title localization, imported translations and companion strings.
 - NSWindow and NSPanel templates with content views, window styles,
-  visibility, geometry, backed windows, identifiers and frame autosave names.
-- NSView, rounded push buttons, regular-square checkboxes, radio buttons, toggle buttons,
-  and their cells.
-- Text fields with text, placeholders, editability, named and standard system fonts and named
-  System colors.
+  visibility, all four position struts, custom classes, animation behavior,
+  subtitles, identifiers and frame autosave names.
+- NSView, centered push buttons with supported bezel styles, regular-square
+  checkboxes, radio buttons, toggle buttons, and their cells.
+- Text fields with text, placeholders, editability, named fonts and the system,
+  smallSystem, miniSystem, systemBold, label, menu, message and titleBar fonts.
+  Control colors can use the supported explicit color spaces and System names.
 - Determinate progress bars and indeterminate progress indicators with
   regular or small control sizes and numeric ranges.
 - Standard NSViewController objects with a connected NSView in XIB files.
+  Custom button, text-field, view-controller and window-controller classes
+  retain the class substitution metadata.
 - Secure text and search fields with standard cells and input attributes.
 - Continuous linear sliders and steppers, switches, explicit date values,
   segmented controls with text labels, popup buttons with menus, combo
   boxes with string items, and color wells with explicit sRGB, Display P3,
   grayscale or named System colors.
 - Image controls with declared named resources and standard cell styles,
-  empty path controls, visual effect views, split views with default
-  holding priorities, primary boxes, top-tab views, and borderless
-  scroll views with a vertical scroller and bezel scroll views with two
-  scrollers at their reference initial positions.
-- Vertical leading-aligned and horizontal top-aligned stack views with fill distribution
-  and default
-  child visibility and spacing priorities.
-- Cell-based table and outline views, table cell views, flow-layout
-  collection views and collection view items.
-- Text views with attributed text runs and standard system colors
-  and fonts.
+  empty path controls, visual effect views, split views with holding priorities,
+  primary boxes, top- and bottom-tab views, and tab views without visible tabs.
+- Borderless, line-border and bezel scroll views with supported horizontal,
+  vertical, both or absent scrollers at their reference initial positions.
+- Vertical leading-aligned stack views with fill distribution, and
+  horizontal top- or center-aligned stack views with fill or equal-fill
+  distribution. Standard visibility priorities and explicit per-view visibility
+  priorities are supported.
+- Cell-based table and outline views, table cell views, and single-column
+  view-based tables with reusable cell prototypes. Each reusable cell has
+  an embedded modern NIBArchive.
+- Flow-layout collection views with horizontal or vertical scrolling,
+  supplementary view sizes, selection settings and collection view items.
+- Text views with attributed text runs, supported fonts and colors, center or
+  left paragraph alignment, underline, strikethrough and kerning.
 - Window toolbars with regular custom items and flexible space items.
 - Safe-area and layout-margins guides, layout guide constraints, and accessibility
-  description connectors.
+  description, help and identifier connectors.
 - Custom NSView objects, view identifiers, tooltips and runtime attributes
-  with string or Boolean values.
+  with string, Boolean, number, point, size, rectangle, range and color values.
 - Standalone NSWindowController template graphs. A window controller without
   a content view controller has the same Apple reference limitation:
   NSWindowController does not load a window until a content view controller
@@ -99,8 +107,7 @@ The AppKit compiler writes a binary NSKeyedArchiver NIB for these objects:
   NSNibOutletCollectionConnector archive graph. Apple ibtool rejects this
   XML element for AppKit. Each destination must belong to the same NIB.
   NSSet and inconsistent collection settings are rejected.
-- Basic Cocoa bindings with typed string, Boolean and integer options.
-  A chained binding can refer to an earlier binding on the same object.
+- Cocoa bindings with typed string, Boolean, integer, real and nested dictionary options. A chained binding can refer to an earlier binding on the same object. NSObjectController, NSArrayController and the shared NSUserDefaultsController are supported binding destinations.
 
 The graph fields follow the keyed MainMenu archives published by
 [LibreOffice](https://github.com/LibreOffice/core/blob/libreoffice-24.8.0.3/vcl/osx/res/MainMenu.nib/keyedobjects.nib)
@@ -156,16 +163,16 @@ outlet, and loads an external controller with both Apple and local archives.
 Controller nesting and specialized presentation options require their own
 reference formats and runtime checks.
 
-Additional window position modes, controller relationships outside supported
+Additional window behaviors, controller relationships outside supported
 storyboards, other button and cell styles, explicit color spaces beyond sRGB,
-Display P3 and gamma 2.2 gray, nonstandard split holding priorities, additional
-stack distributions and alignments, and scroll configurations outside the two
-supported forms require additional reference formats. The same applies to
+Display P3 and gamma 2.2 gray, and other system font variants require their own
+reference formats. Left and right tab views depend on label metrics that
+are not yet encoded. Scroll content offsets outside the supported initial
+positions, additional stack distributions, custom stack spacing, multicolumn
 view-based table prototypes, other collection layouts, custom layout guides,
-and attributed text attributes outside the supported runs. Other system font
-variants, specialized binding controllers, nested binding options, and runtime
-attribute types beyond strings and Booleans remain unsupported. The compiler
-rejects unsupported objects and properties before publishing any output.
+specialized binding controllers and additional text and runtime attribute types
+remain unsupported. Some Apple inputs silently discard properties. The compiler
+rejects unverified objects and properties before publishing any output.
 Cocoa Touch compiler modes apply to iOS only.
 
 ## iOS 26 and 27

@@ -54,11 +54,14 @@ impl Archive {
                 "drawsBackground",
             ],
         )?;
-        ensure!(
-            node.attribute("type")
-                .is_none_or(|value| value == "topTabsBezelBorder"),
-            "Unsupported AppKit tab view style"
-        );
+        let style = match node.attribute("type").unwrap_or("topTabsBezelBorder") {
+            "topTabsBezelBorder" => 0u64,
+            "bottomTabsBezelBorder" => 2,
+            "noTabsBezelBorder" => 4,
+            "noTabsLineBorder" => 5,
+            "noTabsNoBorder" => 6,
+            other => bail!("Unsupported AppKit tab view style {other}"),
+        };
         let mut fields = self.view_fields(node, parent, index, options)?;
         let selected = selected_tab(node)?;
         let items = tab_items(node)?;
@@ -77,9 +80,22 @@ impl Archive {
         // The default top-tab bezel and small system font establish the
         // content rectangle independently of the selected item's design frame.
         let frame = rect(child(node, "rect", "frame").context("Missing AppKit tab view frame")?)?;
+        let content = match style {
+            0 => [10., 33., frame[2] - 20., frame[3] - 46.],
+            2 => [10., 7., frame[2] - 20., frame[3] - 38.],
+            4 => [10., 7., frame[2] - 20., frame[3] - 20.],
+            5 => [1., 1., frame[2] - 2., frame[3] - 2.],
+            6 => [0., 0., frame[2], frame[3]],
+            _ => unreachable!(),
+        };
         self.update_view_frame(
             selected_view,
-            [10., 33., (frame[2] - 20.).max(0.), (frame[3] - 46.).max(0.)],
+            [
+                content[0],
+                content[1],
+                content[2].max(0.),
+                content[3].max(0.),
+            ],
         );
         fields.insert("NSTabViewItems".into(), self.array(&ids, true));
         fields.insert(
@@ -89,7 +105,7 @@ impl Archive {
         fields.insert("NSSubviews".into(), self.array(&[selected_view], true));
         fields.insert("NSNextKeyView".into(), reference(selected_view));
         fields.insert("NSFont".into(), self.font(node, 1, false)?);
-        fields.insert("NSTvFlags".into(), 0u64.into());
+        fields.insert("NSTvFlags".into(), style.into());
         fields.insert(
             "NSAllowTruncatedLabels".into(),
             boolean(node, "allowsTruncatedLabels", true)?.into(),
@@ -151,117 +167,153 @@ impl Archive {
             &["borderType", "hasVerticalScroller", "hasHorizontalScroller"],
         )?;
         let has_horizontal = boolean(node, "hasHorizontalScroller", false)?;
-        let border = node.attribute("borderType").unwrap_or("none");
-        ensure!(
-            boolean(node, "hasVerticalScroller", true)?
-                && matches!((border, has_horizontal), ("none", false) | ("bezel", true)),
-            "Supported AppKit scroll views use a vertical scroller without a border or both scrollers with a bezel border"
-        );
+        let has_vertical = boolean(node, "hasVerticalScroller", true)?;
+        let border_style = match node.attribute("borderType").unwrap_or("none") {
+            "none" => 0u64,
+            "line" => 1,
+            "bezel" => 2,
+            other => bail!("Unsupported AppKit scroll view border {other}"),
+        };
+        let border = if border_style == 0 { 0. } else { 1. };
         let mut fields = self.view_fields(node, parent, index, options)?;
         let clip = child(node, "clipView", "contentView")
             .context("Missing AppKit scroll view clip view")?;
-        let scroller = child(node, "scroller", "verticalScroller")
-            .context("Missing AppKit vertical scroller")?;
+        let horizontal = child(node, "scroller", "horizontalScroller");
+        let vertical = child(node, "scroller", "verticalScroller");
         ensure!(
-            !boolean(scroller, "horizontal", false)?,
-            "Vertical AppKit scroller cannot be horizontal"
+            has_horizontal == horizontal.is_some() && has_vertical == vertical.is_some(),
+            "AppKit scroll view scroller declarations do not match enabled scrollers"
         );
         self.populate(clip, index, options)?;
-        self.populate(scroller, index, options)?;
         let clip_id = self.ids[clip.attribute("id").unwrap()];
-        let scroller_id = self.ids[scroller.attribute("id").unwrap()];
         let frame =
             rect(child(node, "rect", "frame").context("Missing AppKit scroll view frame")?)?;
+        let clip_frame =
+            rect(child(clip, "rect", "frame").context("Missing AppKit clip view frame")?)?;
+        let document = children(clip, "subviews")
+            .next()
+            .and_then(|group| group.children().find(Node::is_element))
+            .context("Missing AppKit scroll view document")?;
+        let document_id = self.ids[document.attribute("id").unwrap()];
+        let mut document_frame =
+            rect(child(document, "rect", "frame").context("Missing AppKit document frame")?)?;
+        // A bordered horizontal-only scroll view uses the captured overlay
+        // geometry. Other enabled scrollers occupy seventeen points.
+        let overlay_horizontal = border != 0. && has_horizontal && !has_vertical;
+        let width = (frame[2] - 2. * border - if has_vertical { 17. } else { 0. }).max(0.);
+        let height = (frame[3]
+            - 2. * border
+            - if has_horizontal && !overlay_horizontal {
+                17.
+            } else {
+                0.
+            })
+        .max(0.);
+        self.update_view_frame(clip_id, [border, border, width, height]);
+        if border != 0. || has_horizontal {
+            ensure!(
+                clip_frame[..2] == [0., 0.] && document_frame[..2] == [0., 0.],
+                "Unsupported AppKit scroll content origin"
+            );
+            document_frame[1] += height - clip_frame[3];
+            self.update_view_frame(document_id, document_frame);
+        }
         let mut subviews = vec![clip_id];
-        if has_horizontal {
-            let horizontal = child(node, "scroller", "horizontalScroller")
-                .context("Missing AppKit horizontal scroller")?;
+        let mut bounds_y = 0.;
+        if let Some(horizontal) = horizontal {
             ensure!(
                 boolean(horizontal, "horizontal", false)?,
                 "Horizontal AppKit scroller must be horizontal"
             );
             ensure!(
-                numeric(horizontal, "doubleValue", 0.)? == 0.
-                    && numeric(scroller, "doubleValue", 1.)? == 1.,
-                "Only the reference initial AppKit two-scroller positions are supported"
+                numeric(horizontal, "doubleValue", 0.)? == 0.,
+                "Unsupported nondefault AppKit horizontal scroll position"
             );
             self.populate(horizontal, index, options)?;
-            let horizontal_id = self.ids[horizontal.attribute("id").unwrap()];
-            let clip_frame =
-                rect(child(clip, "rect", "frame").context("Missing AppKit clip view frame")?)?;
-            let document = children(clip, "subviews")
-                .next()
-                .and_then(|group| group.children().find(Node::is_element))
-                .context("Missing AppKit scroll view document")?;
-            let document_id = self.ids[document.attribute("id").unwrap()];
-            let mut document_frame =
-                rect(child(document, "rect", "frame").context("Missing AppKit document frame")?)?;
-            let horizontal_frame = rect(
+            let id = self.ids[horizontal.attribute("id").unwrap()];
+            let original = rect(
                 child(horizontal, "rect", "frame")
                     .context("Missing AppKit horizontal scroller frame")?,
             )?;
-            let width = frame[2] - 19.;
-            let height = frame[3] - 19.;
-            // Bezel border: one point per edge, with two regular 17-point
-            // legacy scrollers. The source horizontal scroller height becomes
-            // the content bounds origin when converting the reference layout.
-            ensure!(
-                width >= 7.5
-                    && height >= 0.
-                    && document_frame[2] > width
-                    && document_frame[3] > height
-                    && clip_frame[..2] == [0., 0.]
-                    && document_frame[..2] == [0., 0.],
-                "Unsupported AppKit two-scroller document geometry"
-            );
-            let bounds_y = horizontal_frame[3];
-            document_frame[1] += height - clip_frame[3];
-            self.update_view_frame(clip_id, [1., 1., width, height]);
-            self.update_view_frame(document_id, document_frame);
-            self.update_view_frame(horizontal_id, [8.5, 1. + height, width - 7.5, 17.]);
-            self.update_view_frame(scroller_id, [1. + width, 1., 17., height]);
+            bounds_y = original[3];
             let bounds = self.string(&rect_value([0., bounds_y, width, height]));
             self.objects[clip_id]
                 .as_dictionary_mut()
                 .unwrap()
                 .insert("NSBounds".into(), bounds);
-            self.objects[horizontal_id]
-                .as_dictionary_mut()
-                .unwrap()
-                .insert("NSPercent".into(), Value::Real(width / document_frame[2]));
-            let vertical = self.objects[scroller_id].as_dictionary_mut().unwrap();
-            vertical.insert("NSPercent".into(), Value::Real(height / document_frame[3]));
-            vertical.insert(
-                "NSCurValue".into(),
-                Value::Real(
-                    (1. - (bounds_y - document_frame[1]) / (document_frame[3] - height))
-                        .clamp(0., 1.),
-                ),
-            );
-            fields.insert("NSHScroller".into(), reference(horizontal_id));
-            subviews.push(horizontal_id);
-        } else {
-            ensure!(
-                child(node, "scroller", "horizontalScroller").is_none(),
-                "Unexpected AppKit horizontal scroller"
-            );
-            // Borderless scroll views with a regular vertical scroller use
-            // AppKit's captured 17-point legacy scroller width and bottom inset.
-            let width = (frame[2] - 17.).max(0.);
-            self.update_view_frame(clip_id, [0., 0., width, frame[3]]);
             self.update_view_frame(
-                scroller_id,
-                [width, 0., frame[2] - width, (frame[3] - 7.5).max(0.)],
+                id,
+                [
+                    border + 7.5,
+                    (frame[3] - border - 17.).max(0.),
+                    (width - if has_vertical { 7.5 } else { 15. }).max(0.),
+                    17.,
+                ],
             );
+            let scroller = self.objects[id].as_dictionary_mut().unwrap();
+            let percent = if document_frame[2] == 0. {
+                1.
+            } else {
+                (width / document_frame[2]).min(1.)
+            };
+            scroller.insert("NSPercent".into(), Value::Real(percent));
+            if overlay_horizontal {
+                scroller.insert("NSViewIsLayerTreeHost".into(), true.into());
+            }
+            fields.insert("NSHScroller".into(), reference(id));
+            subviews.push(id);
         }
-        subviews.push(scroller_id);
+        if let Some(vertical) = vertical {
+            ensure!(
+                !boolean(vertical, "horizontal", false)?,
+                "Vertical AppKit scroller cannot be horizontal"
+            );
+            if border != 0. || has_horizontal {
+                ensure!(
+                    numeric(vertical, "doubleValue", 1.)? == 1.,
+                    "Unsupported nondefault AppKit vertical scroll position"
+                );
+            }
+            self.populate(vertical, index, options)?;
+            let id = self.ids[vertical.attribute("id").unwrap()];
+            self.update_view_frame(
+                id,
+                [
+                    border + width,
+                    border,
+                    17.,
+                    (height - if has_horizontal { 0. } else { 7.5 }).max(0.),
+                ],
+            );
+            if border != 0. || has_horizontal {
+                let scroller = self.objects[id].as_dictionary_mut().unwrap();
+                let percent = if document_frame[3] == 0. {
+                    1.
+                } else {
+                    (height / document_frame[3]).min(1.)
+                };
+                let value = if document_frame[3] > height {
+                    (1. - (bounds_y - document_frame[1]) / (document_frame[3] - height))
+                        .clamp(0., 1.)
+                } else {
+                    1.
+                };
+                scroller.insert("NSPercent".into(), Value::Real(percent));
+                scroller.insert("NSCurValue".into(), Value::Real(value));
+            }
+            fields.insert("NSVScroller".into(), reference(id));
+            subviews.push(id);
+        }
         fields.insert("NSSubviews".into(), self.array(&subviews, true));
         fields.insert("NSNextKeyView".into(), reference(clip_id));
         fields.insert("NSContentView".into(), reference(clip_id));
-        fields.insert("NSVScroller".into(), reference(scroller_id));
         fields.insert(
             "NSsFlags".into(),
-            if has_horizontal { 198898u64 } else { 198736u64 }.into(),
+            (198656u64
+                + border_style
+                + 80 * u64::from(has_vertical)
+                + 160 * u64::from(has_horizontal))
+            .into(),
         );
         fields.insert("NSMinMagnification".into(), Value::Real(0.25));
         fields.insert("NSMaxMagnification".into(), Value::Real(4.));
