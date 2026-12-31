@@ -179,6 +179,49 @@ fn appkit_storyboard_controller_outlets_use_upstream_placeholder() {
         view[connector.link("NSSource")].class,
         "NSNibExternalObjectPlaceholder"
     );
+    let input = temp.path().join("Collection.storyboard");
+    let xml = fs::read_to_string("tests/fixtures/AppKitControllerOutlets.storyboard").unwrap().replace(
+        r#"<outlet property="firstView" destination="Outlet-View-A" id="Outlet-One-a01" />"#,
+        r#"<outletCollection property="views" destination="Outlet-View-A" id="Outlet-One-a01" collectionClass="NSArray"/><outletCollection property="views" destination="Outlet-View-B" id="Outlet-Two-a01" collectionClass="NSArray"/>"#,
+    );
+    fs::write(&input, xml).unwrap();
+    let output = temp.path().join("Collection.storyboardc");
+    let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
+        .args([
+            "--platform",
+            "macosx",
+            "--minimum-deployment-target",
+            "13.0",
+            "--compile",
+        ])
+        .arg(&output)
+        .arg(input)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = fs::read(output.join("Viw-Ct-a01-view-Viw-Ob-a01.nib")).unwrap();
+    let view = read(&bytes);
+    let collection = view
+        .iter()
+        .find(|r| r.class == "NSNibOutletCollectionConnector")
+        .unwrap();
+    assert_eq!(
+        view[collection.link("NSSource")].class,
+        "NSNibExternalObjectPlaceholder"
+    );
+    let destination = &view[collection.link("NSDestination")];
+    assert_eq!(
+        destination
+            .fields
+            .iter()
+            .filter(|(k, t, _)| *k == "UINibEncoderEmptyKey" && *t == 10)
+            .count(),
+        2
+    );
 }
 
 #[test]

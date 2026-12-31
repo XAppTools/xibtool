@@ -279,7 +279,7 @@ impl Archive {
                     "textColor" | "backgroundColor",
                 ) => (),
                 ("scrollView", "clipView", "contentView")
-                | ("scrollView", "scroller", "verticalScroller")
+                | ("scrollView", "scroller", "verticalScroller" | "horizontalScroller")
                 | ("tabViewItem", "view" | "customView", "view") => {
                     self.allocate(element, index)?
                 }

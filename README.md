@@ -73,7 +73,8 @@ The AppKit compiler writes a binary NSKeyedArchiver NIB for these objects:
 - Image controls with declared named resources and standard cell styles,
   empty path controls, visual effect views, split views with default
   holding priorities, primary boxes, top-tab views, and borderless
-  scroll views with a vertical scroller.
+  scroll views with a vertical scroller and bezel scroll views with two
+  scrollers at their reference initial positions.
 - Vertical leading-aligned and horizontal top-aligned stack views with fill distribution
   and default
   child visibility and spacing priorities.

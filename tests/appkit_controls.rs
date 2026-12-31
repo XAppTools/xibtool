@@ -974,3 +974,36 @@ fn appkit_reference_variants_compile_and_preserve_extended_fields() {
         Some("NSViewLayoutMarginsGuide")
     );
 }
+#[test]
+fn appkit_bezel_scroll_view_preserves_two_scrollers_and_content_geometry() {
+    let table = compile("ScrollBoth");
+    let scroll = objects(&table, "NSScrollView")[0];
+    assert_eq!(scroll["NSsFlags"].as_unsigned_integer(), Some(198898));
+    let clip = object(&table, &scroll["NSContentView"])
+        .as_dictionary()
+        .unwrap();
+    let document = object(&table, &clip["NSDocView"]).as_dictionary().unwrap();
+    let horizontal = object(&table, &scroll["NSHScroller"])
+        .as_dictionary()
+        .unwrap();
+    let vertical = object(&table, &scroll["NSVScroller"])
+        .as_dictionary()
+        .unwrap();
+    for (view, frame) in [
+        (clip, "{{1, 1}, {161, 81}}"),
+        (document, "{{0, -4}, {260, 250}}"),
+        (horizontal, "{{8.5, 82}, {153.5, 17}}"),
+        (vertical, "{{162, 1}, {17, 81}}"),
+    ] {
+        assert_eq!(object(&table, &view["NSFrame"]).as_string(), Some(frame));
+    }
+    assert_eq!(
+        object(&table, &clip["NSBounds"]).as_string(),
+        Some("{{0, 15}, {161, 81}}")
+    );
+    assert_eq!(horizontal["NSsFlags"].as_unsigned_integer(), Some(1));
+    assert!(!horizontal.contains_key("NSCurValue"));
+    assert_eq!(horizontal["NSPercent"].as_real(), Some(161. / 260.));
+    assert_eq!(vertical["NSPercent"].as_real(), Some(81. / 250.));
+    assert!((vertical["NSCurValue"].as_real().unwrap() - 0.8875739644970414).abs() < 1e-12);
+}
