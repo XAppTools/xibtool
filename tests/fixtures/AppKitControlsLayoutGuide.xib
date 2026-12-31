@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.Cocoa.XIB" version="3.0" toolsVersion="24412" targetRuntime="MacOSX.Cocoa" propertyAccessControl="none" useAutolayout="YES">
+    <dependencies>
+        <deployment identifier="macosx"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.CocoaPlugin" version="24412"/>
+    </dependencies>
+    <objects>
+        <customObject id="-2" userLabel="File's Owner" customClass="NSObject"/>
+        <customObject id="-1" userLabel="First Responder" customClass="FirstResponder"/>
+        <customObject id="-3" userLabel="Application"/>
+        <view id="root">
+            <rect key="frame" x="0" y="0" width="260" height="140"/>
+            <subviews>
+                <view id="child" translatesAutoresizingMaskIntoConstraints="NO">
+                    <rect key="frame" x="10" y="10" width="100" height="60"/>
+                </view>
+            </subviews>
+            <viewLayoutGuide key="safeArea" id="safe"/>
+            <constraints>
+                <constraint firstItem="child" firstAttribute="leading" secondItem="safe" secondAttribute="leading" constant="10" id="guide-leading"/>
+                <constraint firstItem="child" firstAttribute="top" secondItem="safe" secondAttribute="top" constant="10" id="guide-top"/>
+            </constraints>
+        </view>
+    </objects>
+</document>

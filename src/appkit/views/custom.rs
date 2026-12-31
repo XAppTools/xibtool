@@ -13,11 +13,17 @@ impl Archive {
         let custom = node.has_tag_name("customView");
         let Some(class) = node.attribute("customClass") else {
             ensure!(
-                !custom
-                    && node.attribute("customModule").is_none()
+                node.attribute("customModule").is_none()
                     && node.attribute("customModuleProvider").is_none(),
                 "Missing AppKit view custom class"
             );
+            if custom {
+                fields.insert("NSClassName".into(), self.string("NSView"));
+                return Ok((
+                    &["NSCustomView", "NSView", "NSResponder", "NSObject"],
+                    fields,
+                ));
+            }
             return Ok((&["NSView", "NSResponder", "NSObject"], fields));
         };
         ensure!(!class.is_empty(), "Empty AppKit view custom class");

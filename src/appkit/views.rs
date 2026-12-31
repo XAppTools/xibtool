@@ -8,15 +8,23 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
 };
 use plist::{Dictionary, Value};
+pub(super) use resources::validate_resources;
 use roxmltree::Node;
 use std::collections::BTreeSet;
 
+mod collection;
 mod combo;
 mod containers;
 mod controls;
 mod custom;
 mod extras;
+mod guides;
+mod resources;
+mod stack;
 mod standard;
+mod table;
+mod text_view;
+mod toolbar;
 
 pub(super) fn is_view(kind: &str) -> bool {
     matches!(
@@ -45,6 +53,12 @@ pub(super) fn is_view(kind: &str) -> bool {
             | "scroller"
             | "colorWell"
             | "comboBox"
+            | "collectionView"
+            | "tableCellView"
+            | "stackView"
+            | "tableView"
+            | "outlineView"
+            | "textView"
     )
 }
 
@@ -71,7 +85,16 @@ pub(super) fn is_layout_object(kind: &str) -> bool {
         || is_cell(kind)
         || matches!(
             kind,
-            "window" | "windowController" | "viewController" | "constraint" | "tabViewItem"
+            "window"
+                | "windowController"
+                | "viewController"
+                | "constraint"
+                | "tabViewItem"
+                | "collectionViewItem"
+                | "collectionViewFlowLayout"
+                | "tableColumn"
+                | "toolbar"
+                | "toolbarItem"
         )
 }
 
@@ -177,8 +200,9 @@ impl Archive {
             );
             match (kind, name, key) {
                 ("window" | "box", "view" | "customView", "contentView")
-                | ("viewController", "view" | "customView", "view")
-                | ("windowController", "window", "window") => self.allocate(element, index)?,
+                | ("viewController" | "collectionViewItem", "view" | "customView", "view")
+                | ("windowController", "window", "window")
+                | ("window", "toolbar", "toolbar") => self.allocate(element, index)?,
                 ("window", "rect", "contentRect" | "screenRect")
                 | ("window", "windowStyleMask", "styleMask")
                 | ("window", "windowPositionMask", "initialPositionMask")
@@ -189,7 +213,8 @@ impl Archive {
                     ()
                 }
                 (
-                    "view" | "customView" | "splitView" | "visualEffectView" | "clipView",
+                    "view" | "customView" | "splitView" | "visualEffectView" | "clipView"
+                    | "tableCellView" | "stackView",
                     "subviews",
                     "",
                 ) => {
@@ -270,21 +295,69 @@ impl Archive {
                         self.allocate(item, index)?;
                     }
                 }
+                ("collectionView", "collectionViewFlowLayout", "collectionViewLayout") => {
+                    self.allocate(element, index)?
+                }
+                ("collectionView", "color", "primaryBackgroundColor")
+                | ("collectionViewFlowLayout", "size", "itemSize") => (),
+                (kind, "viewLayoutGuide", "safeArea") if is_view(kind) => {
+                    self.allocate_safe_area_guide(element)?
+                }
+                ("tableView" | "outlineView", "tableColumns", "") => {
+                    attributes(element, &[])?;
+                    for column in element.children().filter(Node::is_element) {
+                        ensure!(
+                            column.has_tag_name("tableColumn"),
+                            "Unsupported AppKit table column object <{}>",
+                            column.tag_name().name()
+                        );
+                        self.allocate(column, index)?;
+                    }
+                }
+                ("tableView" | "outlineView", "size", "intercellSpacing")
+                | ("tableView" | "outlineView", "color", "backgroundColor" | "gridColor")
+                | ("tableColumn", "tableColumnResizingMask", "resizingMask")
+                | ("tableColumn", "tableHeaderCell", "headerCell") => (),
+                ("tableColumn", "textFieldCell", "dataCell") => self.allocate(element, index)?,
+                ("toolbar", "allowedToolbarItems", "") => {
+                    attributes(element, &[])?;
+                    for item in element.children().filter(Node::is_element) {
+                        ensure!(
+                            item.has_tag_name("toolbarItem"),
+                            "Unsupported AppKit toolbar item <{}>",
+                            item.tag_name().name()
+                        );
+                        self.allocate(item, index)?;
+                    }
+                }
+                ("toolbar", "defaultToolbarItems", "") => (),
+                ("textView", "color", "textColor" | "backgroundColor")
+                | ("textView", "size", "minSize" | "maxSize")
+                | ("textView", "attributedString", "textStorage") => (),
                 ("popUpButtonCell", "menu", "menu") => self.allocate(element, index)?,
                 ("colorWell", "color", "color") => (),
                 ("comboBoxCell", "objectValues", "") => (),
                 ("splitView", "holdingPriorities", "") => (),
+                ("stackView", "visibilityPriorities" | "customSpacing", "") => (),
                 ("segmentedCell", "segments", "")
                 | ("datePickerCell", "date", "date")
                 | ("datePickerCell", "datePickerElements", "datePickerElements")
                 | ("datePickerCell", "color", "backgroundColor" | "textColor") => (),
-                (kind, "userDefinedRuntimeAttributes", "") if is_view(kind) => (),
+                (kind, "userDefinedRuntimeAttributes" | "accessibility", "") if is_view(kind) => (),
                 (kind, "connections", "")
                     if is_view(kind)
                         || is_cell(kind)
                         || matches!(
                             kind,
-                            "window" | "viewController" | "windowController" | "tabViewItem"
+                            "window"
+                                | "viewController"
+                                | "windowController"
+                                | "tabViewItem"
+                                | "collectionViewItem"
+                                | "collectionViewFlowLayout"
+                                | "tableColumn"
+                                | "toolbar"
+                                | "toolbarItem"
                         ) =>
                 {
                     ()
@@ -539,6 +612,69 @@ impl Archive {
                 ],
                 self.combo_box_cell(node, parent, index, options)?,
             ),
+            "tableCellView" => (
+                &["NSTableCellView", "NSView", "NSResponder", "NSObject"],
+                self.view(node, parent, index, options)?,
+            ),
+            "collectionView" => (
+                &["NSCollectionView", "NSView", "NSResponder", "NSObject"],
+                self.collection_view(node, parent, index, options)?,
+            ),
+            "collectionViewFlowLayout" => (
+                &[
+                    "NSCollectionViewFlowLayout",
+                    "NSCollectionViewLayout",
+                    "NSObject",
+                ],
+                self.collection_flow_layout(node)?,
+            ),
+            "collectionViewItem" => (
+                &[
+                    "NSCollectionViewItem",
+                    "NSViewController",
+                    "NSResponder",
+                    "NSObject",
+                ],
+                self.view_controller(node, index, options)?,
+            ),
+            "stackView" => (
+                &["NSStackView", "NSView", "NSResponder", "NSObject"],
+                self.stack_view(node, parent, index, options)?,
+            ),
+            "tableView" => (
+                &[
+                    "NSTableView",
+                    "NSControl",
+                    "NSView",
+                    "NSResponder",
+                    "NSObject",
+                ],
+                self.table_view(node, parent, index, options)?,
+            ),
+            "outlineView" => (
+                &[
+                    "NSOutlineView",
+                    "NSTableView",
+                    "NSControl",
+                    "NSView",
+                    "NSResponder",
+                    "NSObject",
+                ],
+                self.table_view(node, parent, index, options)?,
+            ),
+            "tableColumn" => (
+                &["NSTableColumn", "NSObject"],
+                self.table_column(node, parent, index, options)?,
+            ),
+            "toolbar" => (
+                &["NSToolbar", "NSObject"],
+                self.toolbar(node, index, options)?,
+            ),
+            "toolbarItem" => self.toolbar_item(node, options)?,
+            "textView" => (
+                &["NSTextView", "NSText", "NSView", "NSResponder", "NSObject"],
+                self.text_view(node, parent, index, options)?,
+            ),
             "box" => (
                 &["NSBox", "NSView", "NSResponder", "NSObject"],
                 self.box_view(node, parent, index, options)?,
@@ -686,6 +822,7 @@ impl Archive {
         }
         let content =
             child(node, "view", "contentView").or_else(|| child(node, "customView", "contentView"));
+        let toolbar = child(node, "toolbar", "toolbar");
         let content_uid = if let Some(content_id) = storyboard_content {
             ensure!(
                 content.is_none(),
@@ -695,7 +832,19 @@ impl Archive {
         } else {
             let content = content.context("Missing AppKit window contentView")?;
             self.populate(content, index, options)?;
-            reference(self.ids[content.attribute("id").unwrap()])
+            let content_id = self.ids[content.attribute("id").unwrap()];
+            if toolbar.is_some() {
+                let fields = self.objects[content_id].as_dictionary_mut().unwrap();
+                let flags = fields["NSvFlags"].as_signed_integer().unwrap();
+                fields.insert("NSvFlags".into(), (flags | 18).into());
+            }
+            reference(content_id)
+        };
+        let toolbar_uid = if let Some(toolbar) = toolbar {
+            self.populate(toolbar, index, options)?;
+            reference(self.ids[toolbar.attribute("id").unwrap()])
+        } else {
+            reference(0)
         };
         let mut frame =
             rect(child(node, "rect", "contentRect").context("Missing window contentRect")?)?;
@@ -703,7 +852,7 @@ impl Archive {
         let controller_window = node
             .parent()
             .is_some_and(|parent| parent.has_tag_name("windowController"));
-        if (storyboard_content.is_some() || controller_window)
+        if (storyboard_content.is_some() || controller_window || toolbar.is_some())
             && child(node, "windowPositionMask", "initialPositionMask").is_none()
         {
             // Apple centers storyboard windows with the default position mask.
@@ -749,7 +898,7 @@ impl Archive {
             ("NSWindowTitle", title),
             ("NSWindowClass", class),
             ("NSWindowView", content_uid),
-            ("NSViewClass", reference(0)),
+            ("NSViewClass", toolbar_uid),
             ("NSWindowStyleMask", style.into()),
             ("NSWindowBacking", backing.into()),
             ("NSWTFlags", (flags as i32 as i64).into()),
@@ -762,7 +911,7 @@ impl Archive {
             ),
             ("NSUserInterfaceItemIdentifier", reference(0)),
         ]);
-        if storyboard_content.is_some() || controller_window {
+        if storyboard_content.is_some() || controller_window || toolbar.is_some() {
             fields.insert("NSWindowSubtitle".into(), self.string(""));
         }
         if let Some(value) = minimum {
@@ -913,6 +1062,7 @@ impl Archive {
                 fields.insert(key.into(), self.string(&size_value(x, y)));
             }
         }
+        self.safe_area_guide(node, &mut fields)?;
         if let Some(group) = children(node, "constraints").next() {
             let mut ids = Vec::new();
             for child in group.children().filter(Node::is_element) {
@@ -930,6 +1080,7 @@ impl Archive {
             fields.insert("NSSubviews".into(), self.array(&ids, true));
         }
         self.runtime_attributes(node, index)?;
+        self.accessibility_attributes(node, index, options)?;
         Ok(fields)
     }
 
@@ -1002,7 +1153,15 @@ impl Archive {
     }
 
     fn font(&mut self, node: Node<'_, '_>, size_class: u64, alternate: bool) -> Result<Value> {
-        let font = child(node, "font", "font");
+        self.font_node(child(node, "font", "font"), size_class, alternate)
+    }
+
+    fn font_node(
+        &mut self,
+        font: Option<Node<'_, '_>>,
+        size_class: u64,
+        alternate: bool,
+    ) -> Result<Value> {
         let meta = font
             .and_then(|node| node.attribute("metaFont"))
             .unwrap_or(if size_class == 1 {
@@ -1148,8 +1307,11 @@ impl Archive {
         // fallback in addition to the name. The runtime can resolve the
         // named color for its actual appearance.
         let white = match name {
-            "controlTextColor" | "textColor" | "labelColor" | "headerTextColor" => "0",
-            "controlColor" | "controlBackgroundColor" => "0.66666669",
+            "controlTextColor" | "textColor" | "labelColor" | "headerTextColor"
+            | "selectedTextColor" => "0",
+            "controlColor" | "controlBackgroundColor" | "selectedTextBackgroundColor" => {
+                "0.66666669"
+            }
             "textBackgroundColor" => "1",
             "gridColor" => "0.4246723652",
             _ => bail!("Unsupported AppKit System color {name}"),
@@ -1330,7 +1492,10 @@ impl Archive {
         let first = lookup("firstItem")?.unwrap_or(parent);
         let second = lookup("secondItem")?;
         ensure!(
-            self.views.contains(&first) && second.is_none_or(|item| self.views.contains(&item)),
+            (self.views.contains(&first) || self.layout_guides.contains(&first))
+                && second.is_none_or(
+                    |item| self.views.contains(&item) || self.layout_guides.contains(&item)
+                ),
             "AppKit constraints require view objects"
         );
         let attr = |key: &str| -> Result<u64> {

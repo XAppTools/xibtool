@@ -1,0 +1,135 @@
+//! AppKit flat-hierarchy stack views with the captured default container.
+use super::{extras::view_attributes, *};
+
+impl Archive {
+    pub(super) fn stack_view(
+        &mut self,
+        node: Node<'_, '_>,
+        parent: usize,
+        index: usize,
+        options: Options<'_>,
+    ) -> Result<Dictionary> {
+        view_attributes(
+            node,
+            &[
+                "distribution",
+                "orientation",
+                "alignment",
+                "spacing",
+                "detachesHiddenViews",
+                "horizontalStackHuggingPriority",
+                "verticalStackHuggingPriority",
+            ],
+        )?;
+        ensure!(
+            node.attribute("distribution")
+                .is_none_or(|value| value == "fill")
+                && node
+                    .attribute("orientation")
+                    .is_none_or(|value| value == "vertical")
+                && node
+                    .attribute("alignment")
+                    .is_none_or(|value| value == "leading"),
+            "Unsupported AppKit stack view distribution, orientation or alignment"
+        );
+        let group = children(node, "subviews")
+            .next()
+            .context("Missing AppKit stack view subviews")?;
+        let ids: Vec<_> = group
+            .children()
+            .filter(Node::is_element)
+            .map(|child| self.ids[child.attribute("id").unwrap()])
+            .collect();
+        ensure!(!ids.is_empty(), "Empty AppKit stack view");
+        for (group, element, expected) in [
+            ("visibilityPriorities", "integer", 1000.),
+            ("customSpacing", "real", f32::MAX as f64),
+        ] {
+            if let Some(group) = children(node, group).next() {
+                attributes(group, &[])?;
+                let children: Vec<_> = group.children().filter(Node::is_element).collect();
+                ensure!(
+                    children.len() == ids.len(),
+                    "AppKit stack view priority/spacing count does not match views"
+                );
+                for child in children {
+                    attributes(child, &["value"])?;
+                    ensure!(
+                        child.has_tag_name(element)
+                            && numeric(child, "value", expected)? == expected
+                            && !child.children().any(|nested| nested.is_element()),
+                        "Only default AppKit stack view custom spacing and visibility priorities are supported"
+                    );
+                }
+            }
+        }
+        let mut fields = self.view_fields(node, parent, index, options)?;
+        let spacing = numeric(node, "spacing", 0.)?;
+        let vertical_hugging = numeric(node, "verticalStackHuggingPriority", 249.)?;
+        let horizontal_hugging = numeric(node, "horizontalStackHuggingPriority", 249.)?;
+        ensure!(
+            (0. ..=1000.).contains(&vertical_hugging)
+                && (0. ..=1000.).contains(&horizontal_hugging),
+            "Invalid AppKit stack view hugging priority"
+        );
+        let frame = self.string("{0, 0}");
+        let children = self.array(&ids, true);
+        let container = reference(self.object(
+            &["NSStackViewContainer", "NSView", "NSResponder", "NSObject"],
+            [
+                ("NSNextResponder", reference(0)),
+                ("NSNibTouchBar", reference(0)),
+                ("NSvFlags", 256u64.into()),
+                ("NSFrameSize", frame),
+                ("NSViewWantsBestResolutionOpenGLSurface", true.into()),
+                ("NSDoNotTranslateAutoresizingMask", true.into()),
+                ("IBNSSafeAreaLayoutGuide", reference(0)),
+                ("IBNSLayoutMarginsGuide", reference(0)),
+                ("IBNSClipsToBounds", 0u64.into()),
+                ("NSStackViewContainerStackView", reference(index)),
+                (
+                    "NSStackViewContainerViewToCustomAfterSpaceMap",
+                    reference(0),
+                ),
+                ("NSStackViewContainerVisibilityPriorities", reference(0)),
+                ("NSStackViewContainerNonDroppedViews", children),
+            ],
+        ));
+        for (key, value) in [
+            ("NSStackViewOrientation", 1u64.into()),
+            ("NSStackViewSecondaryAlignment", 1u64.into()),
+            ("NSStackViewAlignment", 5u64.into()),
+            ("NSStackViewVerticalClippingResistance", Value::Real(1000.)),
+            (
+                "NSStackViewHorizontalClippingResistance",
+                Value::Real(1000.),
+            ),
+            ("NSStackViewVerticalHugging", Value::Real(vertical_hugging)),
+            (
+                "NSStackViewHorizontalHugging",
+                Value::Real(horizontal_hugging),
+            ),
+            ("NSStackViewSpacing", Value::Real(spacing)),
+            ("NSStackViewdistribution", 0u64.into()),
+            ("NSStackViewEdgeInsets.top", Value::Real(0.)),
+            ("NSStackViewEdgeInsets.left", Value::Real(0.)),
+            ("NSStackViewEdgeInsets.right", Value::Real(0.)),
+            ("NSStackViewEdgeInsets.bottom", Value::Real(0.)),
+            ("NSStackViewBeginningContainer", container),
+            (
+                "NSStackViewDetachesHiddenViews",
+                boolean(node, "detachesHiddenViews", true)?.into(),
+            ),
+            ("NSStackViewHasFlatViewHierarchy", true.into()),
+        ] {
+            fields.insert(key.into(), value);
+        }
+        let label = self.string("Encoding NSStackView requires being decoded before other connections with an early decoding order priority of 1000000.");
+        let connector = self.object(
+            &["NSNibConnector", "NSObject"],
+            [("NSSource", reference(index)), ("NSLabel", label)],
+        );
+        self.connections.insert(0, connector);
+        Ok(fields)
+    }
+}

@@ -27,8 +27,11 @@ struct Archive {
     ids: BTreeMap<String, usize>,
     parents: Vec<(usize, usize)>,
     connections: Vec<usize>,
+    accessibility: Vec<usize>,
     binding_ids: BTreeMap<String, (usize, usize)>,
+    storyboard_actions: BTreeMap<String, String>,
     views: BTreeSet<usize>,
+    layout_guides: BTreeSet<usize>,
     visible_windows: Vec<usize>,
     root: usize,
     on_image: usize,
@@ -43,8 +46,11 @@ impl Archive {
             ids: BTreeMap::new(),
             parents: Vec::new(),
             connections: Vec::new(),
+            accessibility: Vec::new(),
             binding_ids: BTreeMap::new(),
+            storyboard_actions: BTreeMap::new(),
             views: BTreeSet::new(),
+            layout_guides: BTreeSet::new(),
             visible_windows: Vec::new(),
             root: 0,
             on_image: 0,
@@ -66,8 +72,13 @@ impl Archive {
         let oid_values = self.array(&oid_values, false);
         let connections = self.connections.clone();
         let connections = self.array(&connections, true);
-        let empty = self.array(&[], false);
-        let empty_mut = self.array(&[], true);
+        let accessibility = self.accessibility.clone();
+        let accessibility_connectors = self.array(&accessibility, true);
+        let accessibility_keys = self.array(&accessibility, false);
+        let accessibility_values: Vec<_> = (1..=accessibility.len())
+            .map(|index| self.add(((oids.len() + index) as u64).into()))
+            .collect();
+        let accessibility_values = self.array(&accessibility_values, false);
         let visible_windows = self
             .visible_windows
             .iter()
@@ -88,9 +99,9 @@ impl Archive {
                 ("NSOidsValues", oid_values),
                 ("NSConnections", connections),
                 ("NSVisibleWindows", window_set),
-                ("NSAccessibilityConnectors", empty_mut),
-                ("NSAccessibilityOidsKeys", empty.clone()),
-                ("NSAccessibilityOidsValues", empty),
+                ("NSAccessibilityConnectors", accessibility_connectors),
+                ("NSAccessibilityOidsKeys", accessibility_keys),
+                ("NSAccessibilityOidsValues", accessibility_values),
             ],
         )
     }
@@ -146,6 +157,13 @@ impl Archive {
         ))
     }
 
+    fn mutable_string(&mut self, value: &str) -> Value {
+        let value = self.string(value);
+        reference(self.object(
+            &["NSMutableString", "NSString", "NSObject"],
+            [("NS.string", value)],
+        ))
+    }
     fn custom_resource(&mut self, name: &str) -> usize {
         let class = self.string("NSImage");
         let resource = self.string(name);
@@ -368,8 +386,11 @@ impl Archive {
                     ensure!(
                         node.attribute("state").is_none_or(|value| value == "off")
                             || (node.attribute("state") == Some("on")
-                                && node.parent().unwrap().children().find(Node::is_element)
-                                    == Some(node)),
+                                && cell.attribute("selectedItem").map_or_else(
+                                    || node.parent().unwrap().children().find(Node::is_element)
+                                        == Some(node),
+                                    |selected| node.attribute("id") == Some(selected)
+                                )),
                         "Unsupported selection in AppKit popup menu item {id}"
                     );
                     ensure!(
@@ -385,6 +406,9 @@ impl Archive {
                         reference(self.ids[cell.attribute("id").unwrap()]),
                     );
                     fields.insert("NSHiddenInRepresentation".into(), false.into());
+                    if cell.attribute("selectedItem") == node.attribute("id") {
+                        fields.insert("NSState".into(), 1u64.into());
+                    }
                 } else {
                     ensure!(
                         node.attribute("state").is_none(),
@@ -487,6 +511,25 @@ impl Archive {
 
     fn connect(&mut self, node: Node<'_, '_>, source: usize) -> Result<()> {
         let kind = node.tag_name().name();
+        if kind == "segue" {
+            let id = node.attribute("id").context("Missing AppKit segue id")?;
+            let name = self
+                .storyboard_actions
+                .remove(id)
+                .context("Unsupported AppKit segue connection")?;
+            let destination = storyboards::external_object(self, &name);
+            let label = self.string("perform:");
+            let connector = self.object(
+                &["NSNibControlConnector", "NSNibConnector", "NSObject"],
+                [
+                    ("NSSource", reference(source)),
+                    ("NSDestination", reference(destination)),
+                    ("NSLabel", label),
+                ],
+            );
+            self.connections.push(connector);
+            return Ok(());
+        }
         if kind == "binding" {
             return self.connect_binding(node, source);
         }
@@ -671,11 +714,15 @@ pub fn compile(root: Node<'_, '_>, name: &str, options: Options<'_>) -> Result<C
     ensure!(groups.next().is_none(), "Duplicate AppKit object group");
     for child in root.children().filter(Node::is_element) {
         ensure!(
-            matches!(child.tag_name().name(), "dependencies" | "objects"),
+            matches!(
+                child.tag_name().name(),
+                "dependencies" | "objects" | "resources"
+            ),
             "Unsupported AppKit document feature <{}>",
             child.tag_name().name()
         );
     }
+    views::validate_resources(root)?;
     let mut archive = Archive::new();
     let owners: Vec<_> = group
         .children()

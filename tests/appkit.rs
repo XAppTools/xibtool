@@ -180,7 +180,7 @@ fn appkit_localization_and_diagnostics() {
                 "<objects>",
                 "<objects><windowController id=\"controller\"/>",
             ),
-            "Unsupported AppKit object <windowController> id=controller",
+            "Missing AppKit window controller window",
         ),
         (
             source.replace(

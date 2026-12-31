@@ -1,0 +1,34 @@
+<?xml version='1.0' encoding='utf-8'?>
+<document type="com.apple.InterfaceBuilder3.Cocoa.Storyboard.XIB" version="3.0" toolsVersion="24412" targetRuntime="MacOSX.Cocoa" propertyAccessControl="none" useAutolayout="YES" initialViewController="Viw-Ct-a01">
+    <dependencies>
+        <deployment identifier="macosx" />
+        <plugIn identifier="com.apple.InterfaceBuilder.CocoaPlugin" version="24412" />
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0" />
+    </dependencies>
+    <scenes>
+        <scene sceneID="Viw-Sc-a01">
+            <objects>
+                <viewController id="Viw-Ct-a01" customClass="StoryboardViewController" sceneMemberID="viewController" storyboardIdentifier="Standalone">
+                    <view key="view" id="Viw-Ob-a01">
+                        <rect key="frame" x="0" y="0" width="360" height="180" />
+                        <autoresizingMask key="autoresizingMask" />
+                    <subviews><button id="Seg-Button-a01"><rect key="frame" x="10" y="10" width="100" height="32" /><buttonCell key="cell" title="Show" type="push" bezelStyle="rounded" id="Seg-Cell-a01" /><connections><segue destination="Viw-Ct-a01-B" kind="show" identifier="ToDetail" id="Seg-Entry-a01" /></connections></button></subviews></view>
+                </viewController>
+                <customObject id="Viw-Fr-a01" userLabel="First Responder" customClass="NSResponder" sceneMemberID="firstResponder" />
+            </objects>
+            <point key="canvasLocation" x="0" y="640" />
+        </scene>
+    <scene sceneID="Viw-Sc-a01-B">
+            <objects>
+                <viewController id="Viw-Ct-a01-B" customClass="StoryboardViewController" sceneMemberID="viewController" storyboardIdentifier="Detail">
+                    <view key="view" id="Viw-Ob-a01-B">
+                        <rect key="frame" x="0" y="0" width="360" height="180" />
+                        <autoresizingMask key="autoresizingMask" />
+                    </view>
+                </viewController>
+                <customObject id="Viw-Fr-a01-B" userLabel="First Responder" customClass="NSResponder" sceneMemberID="firstResponder" />
+            </objects>
+            <point key="canvasLocation" x="0" y="640" />
+        </scene>
+    </scenes>
+</document>

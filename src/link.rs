@@ -12,6 +12,9 @@ use std::{
 const NAMES: &str = "UIViewControllerIdentifiersToNibNames";
 const REFS: &str = "UIViewControllerIdentifiersToExternalStoryboardReferences";
 const ENTRY: &str = "UIStoryboardDesignatedEntryPointIdentifier";
+const MAC_NAMES: &str = "NSViewControllerIdentifiersToNibNames";
+const MAC_REFS: &str = "NSViewControllerIdentifiersToExternalStoryboardReferences";
+const MAC_ENTRY: &str = "NSStoryboardDesignatedEntryPointIdentifier";
 
 struct Package {
     index: Value,
@@ -59,8 +62,8 @@ fn read_package(src: &Path, destination: PathBuf) -> Result<Package> {
     let (version, names_key, entry_key) = if mac {
         (
             "NSStoryboardVersion",
-            "NSViewControllerIdentifiersToNibNames",
-            "NSStoryboardDesignatedEntryPointIdentifier",
+            MAC_NAMES,
+            MAC_ENTRY,
         )
     } else {
         ("UIStoryboardVersion", NAMES, ENTRY)
@@ -87,6 +90,7 @@ fn read_package(src: &Path, destination: PathBuf) -> Result<Package> {
         );
     }
     if mac {
+        let refs = info.get(MAC_REFS).map(|refs| refs.as_dictionary().context(MAC_REFS)).transpose()?;
         let uuids = info
             .get("NSViewControllerIdentifiersToUUIDs")
             .and_then(Value::as_dictionary)
@@ -103,9 +107,14 @@ fn read_package(src: &Path, destination: PathBuf) -> Result<Package> {
         }
         for id in controllers.keys().filter(|id| id.as_str() != "MainMenu") {
             ensure!(
-                uuids.contains_key(id),
+                uuids.contains_key(id) || refs.is_some_and(|refs| refs.contains_key(id)),
                 "Missing AppKit storyboard UUID: {id}"
             );
+        }
+        if let Some(refs) = refs {
+            for id in refs.keys() {
+                ensure!(controllers.contains_key(id) && !uuids.contains_key(id), "Invalid AppKit storyboard reference: {id}");
+            }
         }
     }
     Ok(Package {
@@ -118,19 +127,21 @@ fn read_package(src: &Path, destination: PathBuf) -> Result<Package> {
 
 fn resolve(packages: &BTreeMap<(String, String), Package>) -> Result<()> {
     for ((locale, name), package) in packages {
-        if package.mac {
-            continue;
-        }
         let info = package.index.as_dictionary().unwrap();
-        let Some(refs) = info.get(REFS) else { continue };
-        for (alias, reference) in refs.as_dictionary().context(REFS)? {
-            let reference = reference.as_dictionary().context(REFS)?;
+        let (refs_key, storyboard_key, bundle_key, controller_key, entry_key, names_key) = if package.mac {
+            (MAC_REFS, "NSReferencedStoryboardName", "NSReferencedBundleIdentifier", "NSReferencedControllerIdentifier", MAC_ENTRY, MAC_NAMES)
+        } else {
+            (REFS, "UIReferencedStoryboardName", "UIReferencedBundleIdentifier", "UIReferencedControllerIdentifier", ENTRY, NAMES)
+        };
+        let Some(refs) = info.get(refs_key) else { continue };
+        for (alias, reference) in refs.as_dictionary().context(refs_key)? {
+            let reference = reference.as_dictionary().context(refs_key)?;
             let target = reference
-                .get("UIReferencedStoryboardName")
+                .get(storyboard_key)
                 .and_then(Value::as_string)
                 .filter(|s| !s.is_empty())
                 .context("Nome storyboard mancante")?;
-            if let Some(bundle) = reference.get("UIReferencedBundleIdentifier") {
+            if let Some(bundle) = reference.get(bundle_key) {
                 ensure!(
                     bundle.as_string().is_some_and(|s| !s.is_empty()),
                     "Bundle non valido"
@@ -142,17 +153,17 @@ fn resolve(packages: &BTreeMap<(String, String), Package>) -> Result<()> {
                 .find_map(|lang| packages.get(&(lang.to_owned(), target.to_owned())))
                 .with_context(|| format!("{name}/{alias}: storyboard mancante: {target}"))?;
             ensure!(
-                !other.mac,
+                other.mac == package.mac,
                 "Referenced storyboard has a different platform: {target}"
             );
             let index = other.index.as_dictionary().unwrap();
             let id = reference
-                .get("UIReferencedControllerIdentifier")
-                .or_else(|| index.get(ENTRY))
+                .get(controller_key)
+                .or_else(|| index.get(entry_key))
                 .and_then(Value::as_string)
                 .with_context(|| format!("{target}: controller iniziale mancante"))?;
             ensure!(
-                index[NAMES].as_dictionary().unwrap().contains_key(id),
+                index[names_key].as_dictionary().unwrap().contains_key(id),
                 "{name}/{alias}: controller mancante: {target}/{id}"
             );
         }

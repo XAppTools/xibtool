@@ -168,7 +168,18 @@ impl Encoder<'_> {
                     .and_then(Value::as_string)
                     .context("Invalid AppKit archive class")?;
                 let mut fields = Vec::new();
-                if matches!(
+                if class == "NSMutableString" {
+                    let text = values
+                        .get("NS.string")
+                        .and_then(Value::as_uid)
+                        .and_then(|uid| self.source.get(uid.get() as usize))
+                        .and_then(Value::as_string)
+                        .context("Invalid AppKit mutable string")?;
+                    fields.push(Attribute {
+                        key: self.key("NS.bytes"),
+                        value: Field::Bytes(text.as_bytes().to_vec()),
+                    });
+                } else if matches!(
                     class,
                     "NSArray"
                         | "NSMutableArray"

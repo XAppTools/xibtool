@@ -56,6 +56,7 @@ impl Archive {
                 "lineBreakMode",
                 "inset",
                 "controlSize",
+                "selectedItem",
             ],
         )?;
         ensure!(
@@ -89,28 +90,47 @@ impl Archive {
         let items = children(menu, "items")
             .next()
             .context("Missing AppKit popup menu items")?;
-        let first = items
-            .children()
-            .find(Node::is_element)
-            .context("Empty AppKit popup menu")?;
+        let items: Vec<_> = items.children().filter(Node::is_element).collect();
+        let first = *items.first().context("Empty AppKit popup menu")?;
+        let selection = node
+            .attribute("selectedItem")
+            .map(|id| {
+                items
+                    .iter()
+                    .position(|item| item.attribute("id") == Some(id))
+                    .with_context(|| format!("Unknown selected AppKit popup menu item {id}"))
+            })
+            .transpose()?;
+        let displayed = selection.map_or(first, |index| items[index]);
         ensure!(
-            node.attribute("title")
-                .is_none_or(|value| value.is_empty() || first.attribute("title") == Some(value)),
-            "Unsupported AppKit popup title that differs from its first menu item"
+            node.attribute("title").is_none_or(|value| value.is_empty() || displayed.attribute("title") == Some(value)),
+            "Unsupported AppKit popup title that differs from its selected menu item"
         );
         self.populate(menu, index, options)?;
         let menu_id = self.ids[menu.attribute("id").unwrap()];
+        let empty = self.string("");
+        let (selected, title, flags, selected_index) = if let Some(position) = selection {
+            let item = self.ids[displayed.attribute("id").unwrap()];
+            let title = self.objects[item].as_dictionary().unwrap()["NSTitle"].clone();
+            (
+                reference(item),
+                title,
+                0x8400_0040u32 as i32 as i64,
+                position as i64,
+            )
+        } else {
+            (reference(0), empty.clone(), 0x0400_0040, -1)
+        };
         let font = self.font(node, 0, false)?;
         let font_id = font.as_uid().unwrap().get() as usize;
         self.objects[font_id]
             .as_dictionary_mut()
             .unwrap()
             .insert("NSfFlags".into(), 1558u64.into());
-        let empty = self.string("");
         Ok(dictionary([
-            ("NSCellFlags", 0x0400_0040u64.into()),
+            ("NSCellFlags", flags.into()),
             ("NSCellFlags2", 2048u64.into()),
-            ("NSContents", empty.clone()),
+            ("NSContents", title),
             ("NSSupport", font),
             ("NSControlView", reference(parent)),
             ("NSButtonFlags", 0x0680_4000u64.into()),
@@ -121,10 +141,10 @@ impl Archive {
             ("NSPeriodicDelay", 400u64.into()),
             ("NSPeriodicInterval", 75u64.into()),
             ("NSAuxButtonType", 0u64.into()),
-            ("NSMenuItem", reference(0)),
+            ("NSMenuItem", selected),
             ("NSMenuItemRespectAlignment", true.into()),
             ("NSMenu", reference(menu_id)),
-            ("NSSelectedIndex", (-1i64).into()),
+            ("NSSelectedIndex", selected_index.into()),
             ("NSPreferredEdge", 1u64.into()),
             ("NSUsesItemFromMenu", true.into()),
             ("NSAltersState", true.into()),
@@ -218,7 +238,7 @@ impl Archive {
         attributes(group, &[])?;
         let mut items = Vec::new();
         let mut selected = false;
-        for segment in group.children().filter(Node::is_element) {
+        for (position, segment) in group.children().filter(Node::is_element).enumerate() {
             attributes(segment, &["label", "width", "selected"])?;
             ensure!(
                 segment.has_tag_name("segment")
@@ -228,14 +248,12 @@ impl Archive {
             let width = numeric(segment, "width", 0.)?;
             ensure!(width >= 0., "Invalid AppKit segmented control item width");
             let label = segment.attribute("label").unwrap_or("");
-            ensure!(
-                label.is_empty()
-                    || !(options.is_base
-                        || options.imported.is_some()
-                        || options.strings.is_some()),
-                "AppKit segment label localization is unsupported"
+            let text = self.localizable(
+                node,
+                &format!("ibShadowedLabels[{position}]"),
+                label,
+                options,
             );
-            let text = self.string(label);
             let mut fields = vec![
                 ("NSSegmentItemWidth", Value::Real(width)),
                 ("NSSegmentItemLabel", text),
@@ -400,6 +418,10 @@ impl Archive {
                 .all(|value| (0. ..=1.).contains(value)),
             "Invalid AppKit sRGB color component"
         );
+        self.srgb_components(rgb, alpha)
+    }
+
+    pub(super) fn srgb_components(&mut self, rgb: [f64; 3], alpha: f64) -> Result<Value> {
         let calibrated = crate::colour::calibrated("custom sRGB", rgb, 0.)
             .context("Unable to convert AppKit sRGB color to calibrated RGB")?;
         let mut fallback = format!(

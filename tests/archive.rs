@@ -65,6 +65,69 @@ fn appkit_storyboard_generates_modern_scene_archives() {
     let menu_graph = read(&menu);
     assert!(menu_graph.iter().any(|r| r.class == "NSMenu"));
 }
+#[test]
+fn appkit_storyboard_controller_outlets_use_upstream_placeholder() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = temp.path().join("Outlets.storyboardc");
+    let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
+        .args(["--platform", "macosx", "--minimum-deployment-target", "13.0", "--compile"])
+        .arg(&output).arg("tests/fixtures/AppKitControllerOutlets.storyboard").output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let bytes = fs::read(output.join("Standalone.nib")).unwrap();
+    let graph = read(&bytes);
+    let (index, controller) = graph.iter().enumerate().find(|(_, r)| r.class == "NSClassSwapper").unwrap();
+    let table = &graph[controller.link("NSExternalObjectsTableForViewLoading")];
+    let entries: Vec<_> = table.fields.iter().filter(|(k, t, _)| *k == "UINibEncoderEmptyKey" && *t == 10).map(|(_, _, bytes)| u32::from_le_bytes((*bytes).try_into().unwrap()) as usize).collect();
+    assert_eq!(entries[1], index);
+    assert_eq!(graph[entries[0]].get("NS.bytes"), Some(b"UpstreamPlaceholder-1".as_slice()));
+    let bytes = fs::read(output.join("Viw-Ct-a01-view-Viw-Ob-a01.nib")).unwrap();
+    let view = read(&bytes);
+    let connector = view.iter().find(|r| r.class == "NSNibOutletConnector" && view[r.link("NSLabel")].get("NS.bytes") == Some(b"firstView".as_slice())).unwrap();
+    assert_eq!(view[connector.link("NSSource")].class, "NSNibExternalObjectPlaceholder");
+}
+
+#[test]
+fn appkit_storyboard_segue_templates_preserve_destinations_and_triggers() {
+    let temp = tempfile::tempdir().unwrap();
+    for (name, class) in [
+        ("SegueShow", "NSStoryboardShowSegueTemplate"),
+        ("SegueModal", "NSStoryboardModalSegueTemplate"),
+        ("SegueSheet", "NSStoryboardSheetSegueTemplate"),
+        ("SeguePopover", "NSStoryboardPopoverSegueTemplate"),
+        ("SegueCustom", "NSStoryboardSegueTemplate"),
+        ("ButtonSegue", "NSStoryboardShowSegueTemplate"),
+        ("ExternalReference", "NSStoryboardShowSegueTemplate"),
+    ] {
+        let output = temp.path().join(format!("{name}.storyboardc"));
+        let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
+            .args(["--platform", "macosx", "--minimum-deployment-target", "13.0", "--compile"])
+            .arg(&output).arg(format!("tests/fixtures/AppKit{name}.storyboard"))
+            .output().unwrap();
+        assert!(result.status.success(), "{name}: {}", String::from_utf8_lossy(&result.stderr));
+        let bytes = fs::read(output.join("Standalone.nib")).unwrap();
+        let graph = read(&bytes);
+        let template = graph.iter().find(|r| r.class == class).unwrap();
+        let button = name == "ButtonSegue";
+        let external = name == "ExternalReference";
+        assert_eq!(graph[template.link("NSIdentifier")].get("NS.bytes"), Some(if external { b"ToExternal".as_slice() } else { b"ToDetail".as_slice() }));
+        assert_eq!(graph[template.link("NSTrigger")].get("NS.bytes"), Some(if button { b"IBSegueTriggerAction".as_slice() } else { b"IBSegueTriggerManual".as_slice() }));
+        let destination = if external { "NSViewController-Ref-Ctl-a01" } else { "Detail" };
+        assert_eq!(graph[template.link("NSDestinationControllerIdentifier")].get("NS.bytes"), Some(destination.as_bytes()));
+        if class == "NSStoryboardShowSegueTemplate" && !external {
+            let index = plist::Value::from_file(output.join("Info.plist")).unwrap();
+            let expected = index.as_dictionary().unwrap()["NSViewControllerIdentifiersToUUIDs"].as_dictionary().unwrap()[destination].as_string().unwrap();
+            assert_eq!(graph[template.link("NSUniqueControllerIdentifier")].get("NS.bytes"), Some(expected.as_bytes()));
+        }
+        if button {
+            let bytes = fs::read(output.join("Viw-Ct-a01-view-Viw-Ob-a01.nib")).unwrap();
+            let view = read(&bytes);
+            let connector = view.iter().find(|r| r.class == "NSNibControlConnector").unwrap();
+            assert_eq!(view[connector.link("NSLabel")].get("NS.bytes"), Some(b"perform:".as_slice()));
+            assert_eq!(view[connector.link("NSSource")].class, "NSButton");
+        }
+    }
+}
+
 impl<'a> Record<'a> {
     fn get(&self, key: &str) -> Option<&'a [u8]> {
         self.fields.iter().find(|f| f.0 == key).map(|f| f.2)

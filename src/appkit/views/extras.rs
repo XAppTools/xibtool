@@ -550,6 +550,7 @@ impl Archive {
                 "imageAlignment",
                 "imageFrameStyle",
                 "animates",
+                "image",
             ],
         )?;
         let scale = match node
@@ -582,7 +583,7 @@ impl Archive {
             "button" => 4,
             other => bail!("Unsupported AppKit image cell frame style {other}"),
         };
-        Ok(dictionary([
+        let mut fields = dictionary([
             ("NSCellFlags", 0u64.into()),
             ("NSCellFlags2", 0x1000_0000u64.into()),
             ("NSControlView", reference(parent)),
@@ -591,7 +592,11 @@ impl Archive {
             ("NSStyle", style.into()),
             ("NSAnimates", boolean(node, "animates", false)?.into()),
             ("NSImageAnimation", (-1i64).into()),
-        ]))
+        ]);
+        if let Some(name) = node.attribute("image") {
+            fields.insert("NSContents".into(), self.image_resource(node, name)?);
+        }
+        Ok(fields)
     }
 }
 

@@ -34,17 +34,19 @@ impl Archive {
         let mut entries = Vec::new();
         if let Some(group) = children(node, "objectValues").next() {
             attributes(group, &[])?;
-            for item in group.children().filter(Node::is_element) {
+            for (position, item) in group.children().filter(Node::is_element).enumerate() {
                 attributes(item, &[])?;
                 ensure!(
                     item.has_tag_name("string") && !item.children().any(|child| child.is_element()),
                     "Only string AppKit combo box items are supported"
                 );
-                ensure!(
-                    !(options.is_base || options.imported.is_some() || options.strings.is_some()),
-                    "AppKit combo box item localization is unsupported"
+                let value = self.localizable(
+                    node,
+                    &format!("ibShadowedObjectValues[{position}]"),
+                    item.text().unwrap_or(""),
+                    options,
                 );
-                entries.push(self.add(item.text().unwrap_or("").into()));
+                entries.push(value.as_uid().unwrap().get() as usize);
             }
         }
         fields.insert("NSPopUpListData".into(), self.array(&entries, true));
@@ -80,7 +82,7 @@ impl Archive {
             ],
         ));
         let header_color = self.named_color(node, "headerColor", "headerTextColor")?;
-        let font = self.combo_header_font();
+        let font = self.table_header_font();
         let header = self.object(
             &[
                 "NSTableHeaderCell",
@@ -183,7 +185,7 @@ impl Archive {
         Ok(table)
     }
 
-    fn combo_header_font(&mut self) -> Value {
+    pub(super) fn table_header_font(&mut self) -> Value {
         let size_category = self.string("NSCTFontSizeCategoryAttribute");
         let usage = self.string("NSCTFontUIUsageAttribute");
         let font_size = self.string("NSFontSizeAttribute");

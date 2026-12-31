@@ -38,14 +38,108 @@ fn outlet(archive: &mut Archive, source: usize, destination: usize, label: &str)
     archive.connections.push(connector);
 }
 
-fn placeholder(archive: &mut Archive) -> usize {
-    let name = archive.string("NSStoryboardPlaceholder");
+pub(super) fn external_object(archive: &mut Archive, name: &str) -> usize {
+    let name = archive.string(name);
     let object = archive.object(
         &["NSNibExternalObjectPlaceholder", "NSObject"],
         [("NSExternalObjectPlaceholderIdentifier", name)],
     );
     archive.parents.push((object, archive.root));
     object
+}
+
+fn placeholder(archive: &mut Archive) -> usize {
+    external_object(archive, "NSStoryboardPlaceholder")
+}
+
+struct Segue<'a> {
+    id: &'a str,
+    class: &'static str,
+    identifier: &'a str,
+    destination: &'a str,
+    destination_uuid: Option<&'a str>,
+    custom_class: Option<&'a str>,
+    upstream: Option<String>,
+}
+
+fn segues<'a, 'input>(
+    controller: Node<'a, 'input>,
+    destinations: &'a BTreeMap<&'a str, (String, Option<String>)>,
+) -> Result<Vec<Segue<'a>>> {
+    let mut result = Vec::new();
+    for connection in controller.descendants().filter(|n| n.has_tag_name("segue")) {
+        attributes(connection, &["destination", "kind", "identifier", "customClass"])?;
+        ensure!(!connection.children().any(|n| n.is_element()), "Unsupported AppKit segue children");
+        let kind = connection.attribute("kind").context("Missing AppKit segue kind")?;
+        let class = match kind {
+            "show" => "NSStoryboardShowSegueTemplate",
+            "modal" => "NSStoryboardModalSegueTemplate",
+            "sheet" => "NSStoryboardSheetSegueTemplate",
+            "popover" => "NSStoryboardPopoverSegueTemplate",
+            "custom" => "NSStoryboardSegueTemplate",
+            other => bail!("Unsupported AppKit segue kind {other}"),
+        };
+        let (destination, destination_uuid) = destinations
+            .get(connection.attribute("destination").context("Missing AppKit segue destination")?)
+            .context("Unknown AppKit segue destination")?;
+        let source = connection.parent().and_then(|n| n.parent()).context("Missing AppKit segue source")?;
+        ensure!(source == controller || source.has_tag_name("button"), "Unsupported AppKit segue source <{}>", source.tag_name().name());
+        let custom_class = connection.attribute("customClass");
+        ensure!((kind == "custom") == custom_class.is_some(), "Invalid AppKit custom segue class");
+        result.push(Segue {
+            id: id(connection)?, class,
+            identifier: connection.attribute("identifier").context("Missing AppKit segue identifier")?,
+            destination, destination_uuid: destination_uuid.as_deref(), custom_class,
+            upstream: (source != controller).then(|| format!("UpstreamPlaceholder-{}", result.len() + 1)),
+        });
+    }
+    Ok(result)
+}
+
+fn controller_upstream(content: Node<'_, '_>, segues: &[Segue<'_>]) -> Option<String> {
+    let controller_id = content.attribute("id");
+    let outgoing = content.children().filter(|n| n.has_tag_name("connections")).flat_map(|n| n.children()).any(|n| n.has_tag_name("outlet"));
+    let incoming = content.descendants().any(|n| n.has_tag_name("action") && n.attribute("target") == controller_id || n.has_tag_name("outlet") && n.attribute("destination") == controller_id);
+    (outgoing || incoming).then(|| format!("UpstreamPlaceholder-{}", segues.len() + 1))
+}
+
+fn segue_templates(archive: &mut Archive, controller: usize, storyboard: usize, segues: &[Segue<'_>], upstream: Option<&str>) {
+    if segues.is_empty() && upstream.is_none() { return; }
+    let mut templates = Vec::new();
+    let mut keys = Vec::new();
+    let mut values = Vec::new();
+    for segue in segues {
+        let mut fields = vec![
+            ("NSIdentifier", archive.string(segue.identifier)),
+            ("NSTrigger", archive.string(if segue.upstream.is_some() { "IBSegueTriggerAction" } else { "IBSegueTriggerManual" })),
+            ("NSDestinationControllerIdentifier", archive.string(segue.destination)),
+        ];
+        if segue.class == "NSStoryboardShowSegueTemplate" {
+            fields.push(("NSUniqueControllerIdentifier", segue.destination_uuid.map(|uuid| archive.string(uuid)).unwrap_or_else(|| reference(0))));
+        }
+        if let Some(class) = segue.custom_class { fields.push(("NSSegueClassName", archive.string(class))); }
+        if segue.class == "NSStoryboardPopoverSegueTemplate" {
+            fields.extend([("NSAnchorView", reference(0)), ("NSPopoverBehavior", 1u64.into()), ("NSPreferredEdge", 3u64.into()), ("NSHasFullSizeContent", false.into())]);
+        }
+        let template = archive.object(&[segue.class, "NSObject"], fields);
+        archive.parents.push((template, controller));
+        templates.push(template);
+        outlet(archive, template, controller, "controller");
+        outlet(archive, template, storyboard, "storyboard");
+        if let Some(upstream) = &segue.upstream {
+            keys.push(archive.string(upstream));
+            values.push(reference(template));
+        }
+    }
+    if let Some(upstream) = upstream {
+        keys.push(archive.string(upstream));
+        values.push(reference(controller));
+    }
+    let templates = archive.array(&templates, false);
+    let table = archive.object(&["NSDictionary", "NSObject"], [("NS.keys", Value::Array(keys)), ("NS.objects", Value::Array(values))]);
+    let fields = archive.objects[controller].as_dictionary_mut().unwrap();
+    if !segues.is_empty() { fields.insert("NSStoryboardSegueTemplates".into(), templates); }
+    fields.insert("NSExternalObjectsTableForViewLoading".into(), reference(table));
 }
 
 fn uuid(index: usize) -> String {
@@ -160,13 +254,22 @@ fn application(
     write(&mut archive, "MainMenu".into())
 }
 
-fn view_nib(view: Node<'_, '_>, name: &str, options: Options<'_>) -> Result<CompiledFile> {
+fn view_nib(content: Node<'_, '_>, view: Node<'_, '_>, name: &str, segues: &[Segue<'_>], options: Options<'_>) -> Result<CompiledFile> {
     let mut archive = new_archive();
+    archive.storyboard_actions.extend(segues.iter().filter_map(|segue| segue.upstream.as_ref().map(|name| (segue.id.to_owned(), name.clone()))));
     let root = archive.root;
     archive.allocate(view, root)?;
+    let controller = controller_upstream(content, segues).map(|name| external_object(&mut archive, &name));
+    if let Some(controller) = controller {
+        ensure!(archive.ids.insert(id(content)?.into(), controller).is_none(), "Duplicate AppKit controller id");
+    }
     archive.populate(view, root, options)?;
+    ensure!(archive.storyboard_actions.is_empty(), "Unresolved AppKit storyboard action");
     let view_id = archive.ids[id(view)?];
     outlet(&mut archive, root, view_id, "view");
+    for connection in content.children().filter(|n| n.has_tag_name("connections")).flat_map(|n| n.children().filter(Node::is_element)).filter(|n| n.has_tag_name("outlet")) {
+        archive.connect(connection, controller.context("Missing AppKit controller placeholder")?)?;
+    }
     write(&mut archive, name.into())
 }
 
@@ -233,6 +336,7 @@ fn standalone_nib(
     view_name: &str,
     view_uuid: &str,
     name: &str,
+    segues: &[Segue<'_>],
     options: Options<'_>,
 ) -> Result<CompiledFile> {
     let mut archive = new_archive();
@@ -241,6 +345,7 @@ fn standalone_nib(
     outlet(&mut archive, root, controller, "sceneController");
     let storyboard = placeholder(&mut archive);
     outlet(&mut archive, controller, storyboard, "storyboard");
+    segue_templates(&mut archive, controller, storyboard, segues, controller_upstream(content, segues).as_deref());
     write(&mut archive, name.into())
 }
 
@@ -251,6 +356,7 @@ fn window_nib(
     controller_uuid: &str,
     view_uuid: &str,
     name: &str,
+    segues: &[Segue<'_>],
     options: Options<'_>,
 ) -> Result<CompiledFile> {
     attributes(controller, &["sceneMemberID", "storyboardIdentifier"])?;
@@ -315,6 +421,7 @@ fn window_nib(
     outlet(&mut archive, root, controller_id, "sceneController");
     let view_storyboard = placeholder(&mut archive);
     outlet(&mut archive, view_controller, view_storyboard, "storyboard");
+    segue_templates(&mut archive, view_controller, view_storyboard, segues, controller_upstream(content, segues).as_deref());
     for group in window.children().filter(|n| n.has_tag_name("connections")) {
         for connection in group.children().filter(Node::is_element) {
             archive.connect(connection, window_id)?;
@@ -351,6 +458,7 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
     let mut application_scene = None;
     let mut windows = BTreeMap::new();
     let mut views = BTreeMap::new();
+    let mut external = BTreeMap::new();
     for (index, scene) in scenes.children().filter(Node::is_element).enumerate() {
         ensure!(
             scene.has_tag_name("scene"),
@@ -379,6 +487,11 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
             "viewController" => {
                 views.insert(id(node)?, (node, uuid(index)));
             }
+            "controllerPlaceholder" => {
+                attributes(node, &["sceneMemberID", "storyboardName", "referencedIdentifier", "storyboardIdentifier"])?;
+                ensure!(!node.children().any(|n| n.is_element()), "Unsupported AppKit external controller children");
+                external.insert(id(node)?, node);
+            }
             other => bail!("Unsupported AppKit storyboard controller <{other}>"),
         }
         if !node.has_tag_name("application") {
@@ -398,31 +511,58 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
     }
     let initial = root.attribute("initialViewController");
     ensure!(
-        initial.is_none_or(|id| windows.contains_key(id) || views.contains_key(id)),
+        initial.is_none_or(|id| windows.contains_key(id) || views.contains_key(id) || external.contains_key(id)),
         "Missing AppKit initial controller"
     );
     let mut files = Vec::new();
     let mut names = Dictionary::new();
     let mut uuids = Dictionary::new();
     let mut index = Dictionary::new();
+    let mut destinations = BTreeMap::new();
+    for (id, (node, uuid)) in &windows {
+        destinations.insert(*id, (node.attribute("storyboardIdentifier").map(str::to_owned).unwrap_or_else(|| format!("NSWindowController-{id}")), Some(uuid.clone())));
+    }
+    for (id, (node, uuid)) in &views {
+        ensure!(destinations.insert(*id, (node.attribute("storyboardIdentifier").map(str::to_owned).unwrap_or_else(|| format!("NSViewController-{id}")), Some(uuid.clone()))).is_none(), "Duplicate AppKit controller id {id}");
+    }
+    let mut external_refs = Dictionary::new();
+    for (id, node) in external {
+        let name = node.attribute("storyboardIdentifier").map(str::to_owned).unwrap_or_else(|| format!("NSViewController-{id}"));
+        ensure!(destinations.insert(id, (name.clone(), None)).is_none(), "Duplicate AppKit controller id {id}");
+        let target = node.attribute("storyboardName").context("Missing AppKit referenced storyboard name")?;
+        let mut fields = dictionary([("NSReferencedStoryboardName", target.into())]);
+        if let Some(target) = node.attribute("referencedIdentifier") { fields.insert("NSReferencedControllerIdentifier".into(), target.into()); }
+        ensure!(external_refs.insert(name.clone(), Value::Dictionary(fields)).is_none(), "Duplicate AppKit storyboard identifier {name}");
+        let mut archive = new_archive();
+        let identifier = archive.string(&name);
+        let object = archive.object(&["NSStoryboardControllerPlaceholder", "NSObject"], [("NSStoryboardIdentifier", identifier)]);
+        archive.parents.push((object, archive.root));
+        let root = archive.root;
+        outlet(&mut archive, root, object, "sceneController");
+        placeholder(&mut archive);
+        files.push(write(&mut archive, name.clone())?);
+        names.insert(name.clone(), name.clone().into());
+        if initial == Some(id) { index.insert("NSStoryboardDesignatedEntryPointIdentifier".into(), name.into()); }
+    }
     // Apple indexes retain this menu name even in standalone controller files.
     index.insert("NSStoryboardMainMenu".into(), "MainMenu".into());
     if let Some((group, app)) = application_scene {
         files.push(application(group, app, options)?);
         names.insert("MainMenu".into(), "MainMenu".into());
     }
+    let targeted: BTreeSet<_> = views.values().flat_map(|(node, _)| node.descendants().filter(|n| n.has_tag_name("segue")).filter_map(|n| n.attribute("destination"))).collect();
     let mut used_views = BTreeSet::new();
     for (window_id, (controller, controller_uuid)) in windows {
         let group = controller
             .children()
             .find(|n| n.has_tag_name("connections"))
             .context("Missing storyboard window relationship")?;
-        let mut segues = group.children().filter(Node::is_element);
-        let segue = segues
+        let mut relationships = group.children().filter(Node::is_element);
+        let segue = relationships
             .next()
             .context("Missing storyboard window relationship")?;
         ensure!(
-            segues.next().is_none()
+            relationships.next().is_none()
                 && segue.has_tag_name("segue")
                 && segue.attribute("kind") == Some("relationship")
                 && segue.attribute("relationship") == Some("window.shadowedContentViewController"),
@@ -444,7 +584,7 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
             content
                 .children()
                 .filter(Node::is_element)
-                .all(|n| n == view),
+                .all(|n| n == view || n.has_tag_name("connections")),
             "Unsupported AppKit view controller feature"
         );
         ensure!(
@@ -471,6 +611,7 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
             &controller_uuid,
             view_uuid,
             &nib_name,
+            &segues(*content, &destinations)?,
             options,
         )?);
         if Some(window_id) == initial {
@@ -489,14 +630,19 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
             content
                 .children()
                 .filter(Node::is_element)
-                .all(|n| n == view),
+                .all(|n| n == view || n.has_tag_name("connections")),
             "Unsupported AppKit view controller feature"
         );
         let view_name = format!("{view_id}-view-{}", id(view)?);
-        files.push(view_nib(view, &view_name, options)?);
+        for connection in content.children().filter(|n| n.has_tag_name("connections")).flat_map(|n| n.children().filter(Node::is_element)) {
+            ensure!(connection.has_tag_name("segue") || connection.has_tag_name("outlet"), "Unsupported AppKit controller connection <{}>", connection.tag_name().name());
+        }
+        let segues = segues(content, &destinations)?;
+        files.push(view_nib(content, view, &view_name, &segues, options)?);
         if content.attribute("storyboardIdentifier").is_some()
             || !used_views.contains(view_id)
             || Some(view_id) == initial
+            || targeted.contains(view_id)
         {
             let name = content
                 .attribute("storyboardIdentifier")
@@ -507,7 +653,7 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
                 "Duplicate AppKit storyboard identifier {name}"
             );
             files.push(standalone_nib(
-                content, &view_name, &view_uuid, &name, options,
+                content, &view_name, &view_uuid, &name, &segues, options,
             )?);
             if Some(view_id) == initial {
                 index.insert(
@@ -520,6 +666,7 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
         }
     }
     index.insert("NSStoryboardVersion".into(), 1u64.into());
+    if !external_refs.is_empty() { index.insert("NSViewControllerIdentifiersToExternalStoryboardReferences".into(), Value::Dictionary(external_refs)); }
     index.insert(
         "NSViewControllerIdentifiersToNibNames".into(),
         Value::Dictionary(names),

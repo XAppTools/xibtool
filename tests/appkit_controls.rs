@@ -624,3 +624,208 @@ fn appkit_storyboard_controls_encode_numeric_and_data_foundation_objects() {
         );
     }
 }
+
+#[test]
+fn appkit_resources_accessibility_default_view_and_explicit_popup_are_preserved() {
+    let table = compile("DefaultCustomView");
+    let view = objects(&table, "NSCustomView")[0];
+    assert_eq!(
+        object(&table, &view["NSClassName"]).as_string(),
+        Some("NSView")
+    );
+    assert!(!view.contains_key("IBClassReference"));
+
+    let table = compile("ImageResource");
+    let image = objects(&table, "NSImageCell")[0];
+    let resource = object(&table, &image["NSContents"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(class(&table, resource), "NSCustomResource");
+    assert_eq!(
+        object(&table, &resource["NSResourceName"]).as_string(),
+        Some("NSComputer")
+    );
+    assert_eq!(
+        object(&table, &resource["IBNamespaceID"]).as_string(),
+        Some("system")
+    );
+
+    let table = compile("Accessibility");
+    let connector = objects(&table, "NSNibAXAttributeConnector")[0];
+    assert_eq!(
+        object(&table, &connector["AXAttributeValueArchiveKey"]).as_string(),
+        Some("Confirm selection")
+    );
+    assert_eq!(
+        class(
+            &table,
+            object(&table, &connector["AXDestinationArchiveKey"])
+                .as_dictionary()
+                .unwrap()
+        ),
+        "NSButton"
+    );
+    let root = objects(&table, "NSIBObjectData")[0];
+    let connectors = object(&table, &root["NSAccessibilityConnectors"])
+        .as_dictionary()
+        .unwrap()["NS.objects"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        object(&table, &connectors[0]).as_dictionary().unwrap(),
+        connector
+    );
+
+    let table = compile("PopUpSecond");
+    let cell = objects(&table, "NSPopUpButtonCell")[0];
+    assert_eq!(cell["NSSelectedIndex"].as_signed_integer(), Some(1));
+    let selected = object(&table, &cell["NSMenuItem"]).as_dictionary().unwrap();
+    assert_eq!(selected["NSState"].as_unsigned_integer(), Some(1));
+    assert_eq!(
+        object(&table, &selected["NSTitle"]).as_string(),
+        Some("Second")
+    );
+}
+
+#[test]
+fn appkit_stack_collection_and_layout_guides_keep_the_reference_graph() {
+    let table = compile("LayoutGuide");
+    let guides = objects(&table, "NSLayoutGuide");
+    assert_eq!(guides.len(), 2);
+    let constraint = objects(&table, "NSLayoutConstraint")[0];
+    let guide = object(&table, &constraint["NSSecondItem"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(
+        object(&table, &guide["NSLayoutGuideIdentifier"]).as_string(),
+        Some("NSViewSafeAreaLayoutGuide")
+    );
+
+    let table = compile("Stack");
+    let stack = objects(&table, "NSStackView")[0];
+    let container = object(&table, &stack["NSStackViewBeginningContainer"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(class(&table, container), "NSStackViewContainer");
+    assert_eq!(
+        object(&table, &container["NSStackViewContainerStackView"])
+            .as_dictionary()
+            .unwrap(),
+        stack
+    );
+    assert_eq!(stack["NSStackViewSpacing"].as_real(), Some(8.));
+
+    let table = compile("Collection");
+    let collection = objects(&table, "NSCollectionView")[0];
+    let core = object(&table, &collection["NSCollectionViewCore"])
+        .as_dictionary()
+        .unwrap();
+    let layout = object(&table, &core["UICollectionLayout"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(class(&table, layout), "NSCollectionViewFlowLayout");
+    assert_eq!(layout["NSInteritemSpacing"].as_real(), Some(8.));
+
+    let table = compile("CollectionItem");
+    let item = objects(&table, "NSCollectionViewItem")[0];
+    assert_eq!(
+        class(
+            &table,
+            object(&table, &item["NSView"]).as_dictionary().unwrap()
+        ),
+        "NSView"
+    );
+}
+
+#[test]
+fn appkit_table_outline_toolbar_and_text_views_preserve_owner_relationships() {
+    for name in ["Table", "Outline"] {
+        let table = compile(name);
+        let class_name = if name == "Table" {
+            "NSTableView"
+        } else {
+            "NSOutlineView"
+        };
+        let view = objects(&table, class_name)[0];
+        let column = objects(&table, "NSTableColumn")[0];
+        let data = object(&table, &column["NSDataCell"])
+            .as_dictionary()
+            .unwrap();
+        assert_eq!(
+            object(&table, &column["NSTableView"])
+                .as_dictionary()
+                .unwrap(),
+            view
+        );
+        assert_eq!(
+            object(&table, &data["NSControlView"])
+                .as_dictionary()
+                .unwrap(),
+            view
+        );
+        assert_eq!(column["NSWidth"].as_real(), Some(180.));
+    }
+    let table = compile("TableCellView");
+    let cell = objects(&table, "NSTableCellView")[0];
+    let connection = objects(&table, "NSNibOutletConnector")[0];
+    assert_eq!(
+        object(&table, &connection["NSSource"])
+            .as_dictionary()
+            .unwrap(),
+        cell
+    );
+    assert_eq!(
+        object(&table, &connection["NSLabel"]).as_string(),
+        Some("textField")
+    );
+
+    let table = compile("Toolbar");
+    let window = objects(&table, "NSWindowTemplate")[0];
+    let toolbar = object(&table, &window["NSViewClass"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(class(&table, toolbar), "NSToolbar");
+    let items = object(&table, &toolbar["NSToolbarIBDefaultItems"])
+        .as_dictionary()
+        .unwrap()["NS.objects"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(
+        class(&table, object(&table, &items[1]).as_dictionary().unwrap()),
+        "NSToolbarFlexibleSpaceItem"
+    );
+
+    let table = compile("TextView");
+    let text_view = objects(&table, "NSTextView")[0];
+    let container = object(&table, &text_view["NSTextContainer"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(
+        object(&table, &container["NSTextView"])
+            .as_dictionary()
+            .unwrap(),
+        text_view
+    );
+    let manager = object(&table, &container["NSLayoutManager"])
+        .as_dictionary()
+        .unwrap();
+    let storage = object(&table, &manager["NSTextStorage"])
+        .as_dictionary()
+        .unwrap();
+    let string = object(&table, &storage["NSString"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(
+        object(&table, &string["NS.string"]).as_string(),
+        Some("Original fixture document.")
+    );
+
+    let table = compile("ColorWellNamed");
+    let well = objects(&table, "NSColorWell")[0];
+    let color = object(&table, &well["NSColor"]).as_dictionary().unwrap();
+    assert_eq!(
+        object(&table, &color["NSColorName"]).as_string(),
+        Some("controlTextColor")
+    );
+}
