@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.Cocoa.XIB" version="3.0" toolsVersion="24412" targetRuntime="MacOSX.Cocoa" propertyAccessControl="none" useAutolayout="YES">
+    <dependencies>
+        <deployment identifier="macosx"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.CocoaPlugin" version="24412"/>
+    </dependencies>
+    <objects>
+        <customObject id="-2" userLabel="File's Owner" customClass="NSObject"/>
+        <customObject id="-1" userLabel="First Responder" customClass="FirstResponder"/>
+        <customObject id="-3" userLabel="Application"/>
+        <tableView id="table" viewBased="YES" allowsExpansionToolTips="YES" columnAutoresizingStyle="lastColumnOnly" rowHeight="20">
+            <rect key="frame" x="0" y="0" width="320" height="120"/>
+            <size key="intercellSpacing" width="3" height="2"/>
+            <color key="backgroundColor" name="controlBackgroundColor" catalog="System" colorSpace="catalog"/>
+            <color key="gridColor" name="gridColor" catalog="System" colorSpace="catalog"/>
+            <tableColumns>
+                <tableColumn id="column" identifier="entry" width="120" minWidth="40" maxWidth="400">
+                    <tableHeaderCell key="headerCell" lineBreakMode="truncatingTail" borderStyle="border" alignment="left" title="Entry">
+                        <font key="font" metaFont="smallSystem"/>
+                        <color key="textColor" name="headerTextColor" catalog="System" colorSpace="catalog"/>
+                        <color key="backgroundColor" name="controlBackgroundColor" catalog="System" colorSpace="catalog"/>
+                    </tableHeaderCell>
+                    <textFieldCell key="dataCell" id="data-cell" alignment="left" title="Value">
+                        <font key="font" metaFont="system"/>
+                        <color key="textColor" name="controlTextColor" catalog="System" colorSpace="catalog"/>
+                        <color key="backgroundColor" name="controlBackgroundColor" catalog="System" colorSpace="catalog"/>
+                    </textFieldCell>
+                    <prototypeCellViews>
+    <tableCellView id="prototype" identifier="FixtureCell">
+        <rect key="frame" x="0" y="0" width="120" height="24"/>
+        <subviews>
+            <textField id="label">
+                <rect key="frame" x="10" y="3" width="100" height="17"/>
+                <textFieldCell key="cell" id="label-cell" title="Fixture value">
+                    <font key="font" metaFont="system"/>
+                    <color key="textColor" name="controlTextColor" catalog="System" colorSpace="catalog"/>
+                    <color key="backgroundColor" name="controlColor" catalog="System" colorSpace="catalog"/>
+                </textFieldCell>
+            </textField>
+        </subviews>
+        <connections><outlet property="textField" destination="label" id="label-outlet"/></connections>
+    </tableCellView>
+</prototypeCellViews>
+<tableColumnResizingMask key="resizingMask" resizeWithTable="YES" userResizable="YES"/>
+                </tableColumn>
+<tableColumn id="column-second" identifier="detail" width="140" minWidth="40" maxWidth="400">
+                    <tableHeaderCell key="headerCell" lineBreakMode="truncatingTail" borderStyle="border" alignment="left" title="Detail">
+                        <font key="font" metaFont="smallSystem"/>
+                        <color key="textColor" name="headerTextColor" catalog="System" colorSpace="catalog"/>
+                        <color key="backgroundColor" name="controlBackgroundColor" catalog="System" colorSpace="catalog"/>
+                    </tableHeaderCell>
+                    <textFieldCell key="dataCell" id="data-cell-second" alignment="left" title="Value">
+                        <font key="font" metaFont="system"/>
+                        <color key="textColor" name="controlTextColor" catalog="System" colorSpace="catalog"/>
+                        <color key="backgroundColor" name="controlBackgroundColor" catalog="System" colorSpace="catalog"/>
+                    </textFieldCell>
+                    <prototypeCellViews>
+    <tableCellView id="prototype-second" identifier="FixtureDetail">
+        <rect key="frame" x="0" y="0" width="140" height="24"/>
+        <subviews>
+            <textField id="label-second">
+                <rect key="frame" x="10" y="3" width="140" height="17"/>
+                <textFieldCell key="cell" id="label-cell-second" title="Fixture detail">
+                    <font key="font" metaFont="system"/>
+                    <color key="textColor" name="controlTextColor" catalog="System" colorSpace="catalog"/>
+                    <color key="backgroundColor" name="controlColor" catalog="System" colorSpace="catalog"/>
+                </textFieldCell>
+            </textField>
+        </subviews>
+        <connections><outlet property="textField" destination="label-second" id="label-outlet-second"/></connections>
+    </tableCellView>
+</prototypeCellViews>
+<tableColumnResizingMask key="resizingMask" resizeWithTable="YES" userResizable="YES"/>
+                </tableColumn>
+            </tableColumns>
+        </tableView>
+    </objects>
+</document>

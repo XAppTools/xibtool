@@ -308,6 +308,27 @@ impl Archive {
                     "size",
                     "itemSize" | "headerReferenceSize" | "footerReferenceSize",
                 ) => (),
+                (kind, "userGuides", "") if is_view(kind) => {
+                    // Canvas guides are design-time authoring metadata. Apple
+                    // compiles the same NIB bytes when these guides are present.
+                    attributes(element, &[])?;
+                    for guide in element.children().filter(Node::is_element) {
+                        ensure!(
+                            guide.has_tag_name("userLayoutGuide")
+                                && !guide.children().any(|child| child.is_element()),
+                            "Unsupported AppKit canvas guide"
+                        );
+                        attributes(guide, &["location", "affinity"])?;
+                        ensure!(
+                            matches!(
+                                guide.attribute("affinity"),
+                                Some("minX" | "maxX" | "minY" | "maxY")
+                            ) && guide.attribute("location").is_some(),
+                            "Invalid AppKit canvas guide"
+                        );
+                        numeric(guide, "location", 0.)?;
+                    }
+                }
                 (kind, "viewLayoutGuide", "safeArea" | "layoutMargins") if is_view(kind) => {
                     self.allocate_system_guide(element)?
                 }

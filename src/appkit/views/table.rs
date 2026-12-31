@@ -36,6 +36,24 @@ impl Archive {
             ids.push(self.ids[column.attribute("id").unwrap()]);
         }
         ensure!(!ids.is_empty(), "Empty AppKit table columns");
+        let (width, height) = if let Some(spacing) = child(node, "size", "intercellSpacing") {
+            attributes(spacing, &["key", "width", "height"])?;
+            ensure!(
+                !spacing.children().any(|child| child.is_element()),
+                "Unexpected nested AppKit table spacing"
+            );
+            (
+                numeric(spacing, "width", 3.)?,
+                numeric(spacing, "height", 2.)?,
+            )
+        } else {
+            (3., 2.)
+        };
+        let row_height = numeric(node, "rowHeight", 20.)?;
+        ensure!(
+            width >= 0. && height >= 0. && row_height > 0.,
+            "Invalid AppKit table dimensions"
+        );
         let has_prototypes = columns
             .children()
             .filter(Node::is_element)
@@ -51,11 +69,39 @@ impl Archive {
             let mut keys = Vec::new();
             let mut values = Vec::new();
             let mut seen = BTreeSet::new();
-            for column in columns.children().filter(Node::is_element) {
+            let mut column_offset = 0.;
+            let first_margin = 10. + (width / 2.).floor();
+            let last_margin = 10. + (width / 2.).ceil();
+            let mut max_first_height: f64 = 0.;
+            for (position, column) in columns.children().filter(Node::is_element).enumerate() {
+                let column_id = self.ids[column.attribute("id").unwrap()];
+                let column_width = self.objects[column_id].as_dictionary().unwrap()["NSWidth"]
+                    .as_real()
+                    .unwrap();
+                // Apple retains the column widths and adds sixteen points
+                // at the two outer edges of a multicolumn table's design layout.
+                // The prototype cells are inset by the margins and intercell spacing.
+                let leading = if position == 0 { first_margin } else { 0. };
+                let trailing = if position + 1 == ids.len() {
+                    last_margin
+                } else {
+                    0.
+                };
+                let slot_width = if ids.len() == 1 {
+                    frame[2] + last_margin
+                } else {
+                    column_width
+                        + if position == 0 { 16. } else { 0. }
+                        + if position + 1 == ids.len() { 16. } else { 0. }
+                };
+                let prototype_width = slot_width - leading - trailing;
+                let x = column_offset + leading;
+                column_offset += slot_width + width;
                 let Some(group) = children(column, "prototypeCellViews").next() else {
                     continue;
                 };
-                let column_id = self.ids[column.attribute("id").unwrap()];
+                let mut y = (height / 2.).floor();
+                let mut first_row = true;
                 for prototype in group.children().filter(Node::is_element) {
                     let identifier = prototype
                         .attribute("identifier")
@@ -69,15 +115,18 @@ impl Archive {
                         child(prototype, "rect", "frame")
                             .context("Missing AppKit prototype frame")?,
                     )?;
-                    // Apple places the captured prototype inside the table's
-                    // leading cell inset while preserving the original row height.
                     ensure!(
-                        frame[2] >= 11. && ids.len() == 1,
-                        "Unsupported AppKit table prototype geometry"
+                        prototype_width >= 0. && prototype_frame[3] >= 0.,
+                        "Invalid AppKit table prototype geometry"
                     );
-                    prototype_frame[0] = 11.;
-                    prototype_frame[1] = 1.;
-                    prototype_frame[2] = frame[2] - 11.;
+                    prototype_frame[0] = x;
+                    prototype_frame[1] = y;
+                    prototype_frame[2] = prototype_width;
+                    if first_row {
+                        max_first_height = max_first_height.max(prototype_frame[3]);
+                        first_row = false;
+                    }
+                    y += prototype_frame[3] + height;
                     self.populate(prototype, column_id, options)?;
                     let prototype_id = self.ids[prototype.attribute("id").unwrap()];
                     self.update_view_frame(prototype_id, prototype_frame);
@@ -98,6 +147,18 @@ impl Archive {
                 }
             }
             ensure!(!keys.is_empty(), "Empty AppKit table prototype group");
+            if ids.len() > 1 {
+                let mut table_frame = frame;
+                table_frame[2] = column_offset - width;
+                table_frame[3] = max_first_height + height;
+                if node.has_tag_name("outlineView") {
+                    // The captured outline template includes the disclosure
+                    // row region above its prototype preview.
+                    table_frame[1] -= row_height + height;
+                    table_frame[3] += 11.;
+                }
+                self.write_view_frame(&mut fields, table_frame);
+            }
             let reusable = self.object(
                 &["NSMutableDictionary", "NSDictionary", "NSObject"],
                 [
@@ -116,24 +177,6 @@ impl Archive {
                 "Only first-column AppKit outline disclosure is supported"
             );
         }
-        let (width, height) = if let Some(spacing) = child(node, "size", "intercellSpacing") {
-            attributes(spacing, &["key", "width", "height"])?;
-            ensure!(
-                !spacing.children().any(|child| child.is_element()),
-                "Unexpected nested AppKit table spacing"
-            );
-            (
-                numeric(spacing, "width", 3.)?,
-                numeric(spacing, "height", 2.)?,
-            )
-        } else {
-            (3., 2.)
-        };
-        let row_height = numeric(node, "rowHeight", 20.)?;
-        ensure!(
-            width >= 0. && height >= 0. && row_height > 0.,
-            "Invalid AppKit table dimensions"
-        );
         let bg = self.named_color(node, "backgroundColor", "controlBackgroundColor")?;
         let grid = self.named_color(node, "gridColor", "gridColor")?;
         let corner_size = self.string("{17, 28}");

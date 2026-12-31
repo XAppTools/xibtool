@@ -56,7 +56,9 @@ impl Archive {
         )?;
         let style = match node.attribute("type").unwrap_or("topTabsBezelBorder") {
             "topTabsBezelBorder" => 0u64,
+            "leftTabsBezelBorder" => 1,
             "bottomTabsBezelBorder" => 2,
+            "rightTabsBezelBorder" => 3,
             "noTabsBezelBorder" => 4,
             "noTabsLineBorder" => 5,
             "noTabsNoBorder" => 6,
@@ -79,10 +81,14 @@ impl Archive {
         let selected_view = selected_view.context("Missing AppKit selected tab view")?;
         // The default top-tab bezel and small system font establish the
         // content rectangle independently of the selected item's design frame.
+        // Side-tab styles preserve the authored outer frame. Interface Builder's
+        // enlargement of undersized frames depends on Apple font label metrics.
         let frame = rect(child(node, "rect", "frame").context("Missing AppKit tab view frame")?)?;
         let content = match style {
             0 => [10., 33., frame[2] - 20., frame[3] - 46.],
+            1 => [32., 7., frame[2] - 42., frame[3] - 20.],
             2 => [10., 7., frame[2] - 20., frame[3] - 38.],
+            3 => [10., 7., frame[2] - 41., frame[3] - 20.],
             4 => [10., 7., frame[2] - 20., frame[3] - 20.],
             5 => [1., 1., frame[2] - 2., frame[3] - 2.],
             6 => [0., 0., frame[2], frame[3]],

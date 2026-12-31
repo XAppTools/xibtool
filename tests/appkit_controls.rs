@@ -1340,3 +1340,122 @@ fn appkit_extended_scroll_tab_collection_and_binding_graphs() {
         }
     }
 }
+#[test]
+fn appkit_canvas_guides_do_not_modify_the_runtime_archive() {
+    let baseline = compile("LayoutGuide");
+    let canvas = compile_path("tests/fixtures/AppKitExtendedGuideCanvas.xib");
+    assert_eq!(canvas, baseline);
+}
+#[test]
+fn appkit_multicolumn_table_prototypes_preserve_per_column_and_row_frames() {
+    for (name, expected) in [
+        (
+            "TablePrototypeTwoColumns",
+            vec!["{{11, 1}, {125, 24}}", "{{139, 1}, {144, 24}}"],
+        ),
+        (
+            "TablePrototypeEqualColumns",
+            vec!["{{11, 1}, {145, 24}}", "{{159, 1}, {144, 24}}"],
+        ),
+        (
+            "TablePrototypeUnequalColumns",
+            vec!["{{14, 1}, {82, 24}}", "{{105, 1}, {221, 24}}"],
+        ),
+        (
+            "TablePrototypeTwoRows",
+            vec!["{{11, 1}, {189, 24}}", "{{11, 27}, {189, 30}}"],
+        ),
+        (
+            "OutlinePrototypeTwoColumns",
+            vec!["{{11, 1}, {125, 24}}", "{{139, 1}, {144, 24}}"],
+        ),
+        (
+            "TablePrototypeThreeColumns",
+            vec![
+                "{{11, 1}, {125, 24}}",
+                "{{139, 1}, {140, 24}}",
+                "{{282, 1}, {114, 24}}",
+            ],
+        ),
+        (
+            "TablePrototypeEvenSpacing",
+            vec!["{{12, 2}, {124, 24}}", "{{140, 2}, {144, 24}}"],
+        ),
+        (
+            "TablePrototypeNarrow",
+            vec!["{{11, 1}, {125, 24}}", "{{139, 1}, {144, 24}}"],
+        ),
+        (
+            "TablePrototypeMixedRows",
+            vec![
+                "{{11, 1}, {125, 24}}",
+                "{{11, 27}, {125, 30}}",
+                "{{139, 1}, {144, 24}}",
+            ],
+        ),
+    ] {
+        let table = compile_path(&format!("tests/fixtures/AppKitExtended{name}.xib"));
+        let prototypes = objects(&table, "NSTableCellView");
+        assert_eq!(prototypes.len(), expected.len(), "{name}");
+        for (prototype, frame) in prototypes.iter().zip(expected) {
+            assert_eq!(
+                object(&table, &prototype["NSFrame"]).as_string(),
+                Some(frame),
+                "{name}"
+            );
+        }
+        let views = objects(
+            &table,
+            if name.starts_with("Outline") {
+                "NSOutlineView"
+            } else {
+                "NSTableView"
+            },
+        );
+        let reusable = object(&table, &views[0]["NSTableViewArchivedReusableViewsKey"])
+            .as_dictionary()
+            .unwrap();
+        assert_eq!(
+            reusable["NS.objects"].as_array().unwrap().len(),
+            prototypes.len(),
+            "{name}"
+        );
+    }
+}
+#[test]
+fn appkit_side_tabs_preserve_authored_frame_and_verified_content_insets() {
+    for (name, width, height, style) in [
+        ("TableftHeight160", 280, 160, 1),
+        ("TableftHeight260", 280, 260, 1),
+        ("TableftHeight480", 280, 480, 1),
+        ("TableftShortLabels", 180, 100, 1),
+        ("TableftTallLongLabels", 280, 480, 1),
+        ("TabrightHeight160", 280, 160, 3),
+        ("TabrightHeight260", 280, 260, 3),
+        ("TabrightHeight480", 280, 480, 3),
+        ("TabrightShortLabels", 180, 100, 3),
+        ("TabrightTallLongLabels", 280, 480, 3),
+        ("TableftTallOneLongLabel", 280, 480, 1),
+        ("TableftTallThreeLongLabels", 280, 480, 1),
+        ("TableftTallFourLongLabels", 280, 480, 1),
+        ("TableftTallNoTruncation", 280, 480, 1),
+    ] {
+        let table = compile_path(&format!("tests/fixtures/AppKitExtended{name}.xib"));
+        let tab = objects(&table, "NSTabView")[0];
+        assert_eq!(tab["NSTvFlags"].as_unsigned_integer(), Some(style));
+        assert_eq!(
+            object(&table, &tab["NSFrameSize"]).as_string(),
+            Some(format!("{{{width}, {height}}}").as_str())
+        );
+        let selected = object(&table, &tab["NSNextKeyView"])
+            .as_dictionary()
+            .unwrap();
+        let (x, inset) = if style == 1 { (32, 42) } else { (10, 41) };
+        let frame = format!("{{{{{x}, 7}}, {{{}, {}}}}}", width - inset, height - 20);
+        assert_eq!(
+            object(&table, &selected["NSFrame"]).as_string(),
+            Some(frame.as_str()),
+            "{name}"
+        );
+    }
+}

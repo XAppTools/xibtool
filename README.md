@@ -76,15 +76,16 @@ The AppKit compiler writes a binary NSKeyedArchiver NIB for these objects:
   grayscale or named System colors.
 - Image controls with declared named resources and standard cell styles,
   empty path controls, visual effect views, split views with holding priorities,
-  primary boxes, top- and bottom-tab views, and tab views without visible tabs.
+  primary boxes, top-, bottom- and side-tab views, and tab views without visible tabs.
 - Borderless, line-border and bezel scroll views with supported horizontal,
   vertical, both or absent scrollers at their reference initial positions.
 - Vertical leading-aligned stack views with fill distribution, and
   horizontal top- or center-aligned stack views with fill or equal-fill
   distribution. Standard visibility priorities and explicit per-view visibility
   priorities are supported.
-- Cell-based table and outline views, table cell views, and single-column
-  view-based tables with reusable cell prototypes. Each reusable cell has
+- Cell-based table and outline views, table cell views, and multicolumn
+  view-based table and outline views with reusable cell prototypes. Each reusable
+  cell has
   an embedded modern NIBArchive.
 - Flow-layout collection views with horizontal or vertical scrolling,
   supplementary view sizes, selection settings and collection view items.
@@ -92,7 +93,8 @@ The AppKit compiler writes a binary NSKeyedArchiver NIB for these objects:
   left paragraph alignment, underline, strikethrough and kerning.
 - Window toolbars with regular custom items and flexible space items.
 - Safe-area and layout-margins guides, layout guide constraints, and accessibility
-  description, help and identifier connectors.
+  description, help and identifier connectors. Interface Builder canvas guides
+  are validated as design-only metadata.
 - Custom NSView objects, view identifiers, tooltips and runtime attributes
   with string, Boolean, number, point, size, rectangle, range and color values.
 - Standalone NSWindowController template graphs. A window controller without
@@ -166,10 +168,12 @@ reference formats and runtime checks.
 Additional window behaviors, controller relationships outside supported
 storyboards, other button and cell styles, explicit color spaces beyond sRGB,
 Display P3 and gamma 2.2 gray, and other system font variants require their own
-reference formats. Left and right tab views depend on label metrics that
-are not yet encoded. Scroll content offsets outside the supported initial
-positions, additional stack distributions, custom stack spacing, multicolumn
-view-based table prototypes, other collection layouts, custom layout guides,
+reference formats. Left and right tab view content insets follow Apple references.
+Author the side-tab frame at a sufficient size for its labels. Automatic
+enlargement of undersized side tabs depends on Apple font metrics and is
+unavailable. Scroll content offsets outside the supported initial
+positions, additional stack distributions, custom stack spacing, other
+collection layouts, custom runtime layout guides,
 specialized binding controllers and additional text and runtime attribute types
 remain unsupported. Some Apple inputs silently discard properties. The compiler
 rejects unverified objects and properties before publishing any output.
