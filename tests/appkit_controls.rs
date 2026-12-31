@@ -1007,3 +1007,172 @@ fn appkit_bezel_scroll_view_preserves_two_scrollers_and_content_geometry() {
     assert_eq!(vertical["NSPercent"].as_real(), Some(81. / 250.));
     assert!((vertical["NSCurValue"].as_real().unwrap() - 0.8875739644970414).abs() < 1e-12);
 }
+#[test]
+fn appkit_extended_reference_cases_compile_and_keep_runtime_fields() {
+    for name in [
+        "ArrayBinding",
+        "ObjectBinding",
+        "ButtonCustom",
+        "Buttondisclosure",
+        "ButtonhelpButton",
+        "Buttonrecessed",
+        "ButtonregularSquare",
+        "ButtonroundedDisclosure",
+        "ButtonsmallSquare",
+        "ButtontexturedRounded",
+        "FieldCustom",
+        "FontLabel",
+        "FontMenu",
+        "FontMessage",
+        "FontMini",
+        "FontTitle",
+        "GuideExplicit",
+        "RuntimeColor",
+        "RuntimeInteger",
+        "RuntimeNumber",
+        "RuntimePoint",
+        "RuntimeRange",
+        "RuntimeRect",
+        "RuntimeSize",
+        "SplitPriority",
+        "StackCenter",
+        "StackEqual",
+        "StackVisibility",
+        "TextAlignment",
+        "TextColor",
+        "TextColorRun",
+        "TextFieldRight",
+        "TextKern",
+        "TextStrike",
+        "TextUnderline",
+        "ViewControllerCustom",
+        "WindowAnimation",
+        "Windowbottom",
+        "WindowControllerCustom",
+        "WindowCustom",
+        "WindowFullStyle",
+        "Windowleft",
+        "WindowPanel",
+        "Windowright",
+        "Windowtop",
+    ] {
+        compile_path(&format!("tests/fixtures/AppKitExtended{name}.xib"));
+    }
+    let table = compile_path("tests/fixtures/AppKitExtendedRuntimePoint.xib");
+    let value = objects(&table, "NSValue")[0];
+    assert_eq!(value["NS.special"].as_unsigned_integer(), Some(1));
+    assert_eq!(
+        object(&table, &value["NS.pointval"]).as_string(),
+        Some("{12, 34}")
+    );
+    let table = compile_path("tests/fixtures/AppKitExtendedRuntimeRange.xib");
+    let value = objects(&table, "NSValue")[0];
+    assert_eq!(
+        object(&table, &value["NS.rangeval.location"]).as_unsigned_integer(),
+        Some(4)
+    );
+    assert_eq!(
+        object(&table, &value["NS.rangeval.length"]).as_unsigned_integer(),
+        Some(12)
+    );
+    let table = compile_path("tests/fixtures/AppKitExtendedStackCenter.xib");
+    let view = objects(&table, "NSStackView")[0];
+    assert_eq!(view["NSStackViewAlignment"].as_unsigned_integer(), Some(10));
+    assert_eq!(
+        view["NSStackViewSecondaryAlignment"].as_unsigned_integer(),
+        Some(3)
+    );
+    let table = compile_path("tests/fixtures/AppKitExtendedStackVisibility.xib");
+    let map = objects(&table, "NSMapTable")[0];
+    assert_eq!(map["NS.count"].as_unsigned_integer(), Some(2));
+    assert_eq!(object(&table, &map["$3"]).as_real(), Some(750.));
+    let table = compile_path("tests/fixtures/AppKitExtendedSplitPriority.xib");
+    let split = objects(&table, "NSSplitView")[0];
+    let priorities = object(&table, &split["NSHoldingPriorities"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(priorities["NS.keys"].as_array().unwrap().len(), 2);
+    let table = compile_path("tests/fixtures/AppKitExtendedWindowright.xib");
+    let window = objects(&table, "NSWindowTemplate")[0];
+    assert_eq!(window["NSWTFlags"].as_unsigned_integer(), Some(1617963008));
+    assert_eq!(
+        object(&table, &window["NSWindowRect"]).as_string(),
+        Some("{{20, 450}, {300, 180}}")
+    );
+    let table = compile_path("tests/fixtures/AppKitExtendedWindowAnimation.xib");
+    let window = objects(&table, "NSWindowTemplate")[0];
+    assert_eq!(
+        window["NSWindowAnimationBehavior"].as_unsigned_integer(),
+        Some(3)
+    );
+    assert_eq!(
+        object(&table, &window["NSWindowSubtitle"]).as_string(),
+        Some("Fixture subtitle")
+    );
+    let table = compile_path("tests/fixtures/AppKitExtendedButtonCustom.xib");
+    let button = objects(&table, "NSClassSwapper")[0];
+    assert_eq!(
+        object(&table, &button["NSClassName"]).as_string(),
+        Some("ReferenceButton")
+    );
+    assert_eq!(
+        object(&table, &button["NSOriginalClassName"]).as_string(),
+        Some("NSButton")
+    );
+    let table = compile_path("tests/fixtures/AppKitExtendedArrayBinding.xib");
+    let controller = objects(&table, "NSArrayController")[0];
+    let connector = objects(&table, "NSNibBindingConnector")[0];
+    assert_eq!(
+        object(&table, &connector["NSDestination"])
+            .as_dictionary()
+            .unwrap(),
+        controller
+    );
+}
+#[test]
+fn appkit_table_prototype_contains_reusable_native_nib() {
+    let table = compile_path("tests/fixtures/AppKitExtendedTablePrototype.xib");
+    let view = objects(&table, "NSTableView")[0];
+    let prototypes = object(&table, &view["NSTableViewArchivedReusableViewsKey"])
+        .as_dictionary()
+        .unwrap();
+    let keys = prototypes["NS.keys"].as_array().unwrap();
+    let values = prototypes["NS.objects"].as_array().unwrap();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(object(&table, &keys[0]).as_string(), Some("FixtureCell"));
+    let nib = object(&table, &values[0]).as_dictionary().unwrap();
+    assert_eq!(class(&table, nib), "NSNib");
+    assert_eq!(nib["NSNibFileIsKeyed"].as_boolean(), Some(true));
+    assert_eq!(nib["NSNibFileUseParentBundle"].as_boolean(), Some(true));
+    let data = object(&table, &nib["NSNibFileData"]).as_data().unwrap();
+    assert!(data.starts_with(b"NIBArchive"));
+    assert!(
+        data.windows("FixtureCell".len())
+            .any(|bytes| bytes == b"FixtureCell")
+    );
+    let prototype = objects(&table, "NSTableCellView")[0];
+    assert_eq!(
+        object(&table, &prototype["NSFrame"]).as_string(),
+        Some("{{11, 1}, {189, 24}}")
+    );
+}
+#[test]
+fn appkit_accessibility_multiple_attributes_keep_separate_connectors() {
+    let table = compile_path("tests/fixtures/AppKitExtendedAccessibilityMore.xib");
+    let connectors = objects(&table, "NSNibAXAttributeConnector");
+    assert_eq!(connectors.len(), 3);
+    for (connector, (name, value)) in connectors.iter().zip([
+        ("AXDescription", "Confirm selection"),
+        ("AXHelp", "Confirm help"),
+        ("AXIdentifier", "FixtureAX"),
+    ]) {
+        let kind = object(&table, &connector["AXAttributeTypeArchiveKey"])
+            .as_dictionary()
+            .unwrap();
+        assert_eq!(kind["NS.string"].as_string(), Some(name));
+        assert_eq!(
+            object(&table, &connector["AXAttributeValueArchiveKey"]).as_string(),
+            Some(value)
+        );
+    }
+}

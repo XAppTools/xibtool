@@ -43,19 +43,28 @@ impl Archive {
         let Some(accessibility) = children(node, "accessibility").next() else {
             return Ok(());
         };
-        attributes(accessibility, &["description"])?;
+        attributes(accessibility, &["description", "help", "identifier"])?;
         ensure!(
             !accessibility.children().any(|child| child.is_element()),
             "Unsupported nested AppKit accessibility attributes"
         );
-        if let Some(description) = accessibility.attribute("description") {
-            let kind = self.mutable_string("AXDescription");
-            let value = self.localizable(
-                node,
-                "ibExternalAccessibilityDescription",
-                description,
-                options,
-            );
+        for (attribute, type_name, localization) in [
+            (
+                "description",
+                "AXDescription",
+                Some("ibExternalAccessibilityDescription"),
+            ),
+            ("help", "AXHelp", Some("ibExternalAccessibilityHelp")),
+            ("identifier", "AXIdentifier", None),
+        ] {
+            let Some(text) = accessibility.attribute(attribute) else {
+                continue;
+            };
+            let kind = self.mutable_string(type_name);
+            let value = match localization {
+                Some(key) => self.localizable(node, key, text, options),
+                None => self.string(text),
+            };
             let connector = self.object(
                 &["NSNibAXAttributeConnector", "NSObject"],
                 [

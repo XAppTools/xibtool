@@ -12,6 +12,7 @@ pub(super) use resources::validate_resources;
 use roxmltree::Node;
 use std::collections::BTreeSet;
 
+mod bindings;
 mod collection;
 mod combo;
 mod containers;
@@ -86,6 +87,8 @@ pub(super) fn is_layout_object(kind: &str) -> bool {
         || matches!(
             kind,
             "window"
+                | "objectController"
+                | "arrayController"
                 | "windowController"
                 | "viewController"
                 | "constraint"
@@ -319,6 +322,17 @@ impl Archive {
                 | ("tableColumn", "tableColumnResizingMask", "resizingMask")
                 | ("tableColumn", "tableHeaderCell", "headerCell") => (),
                 ("tableColumn", "textFieldCell", "dataCell") => self.allocate(element, index)?,
+                ("tableColumn", "prototypeCellViews", "") => {
+                    attributes(element, &[])?;
+                    for prototype in element.children().filter(Node::is_element) {
+                        ensure!(
+                            prototype.has_tag_name("tableCellView"),
+                            "Unsupported AppKit table prototype <{}>",
+                            prototype.tag_name().name()
+                        );
+                        self.allocate(prototype, index)?;
+                    }
+                }
                 ("toolbar", "allowedToolbarItems", "") => {
                     attributes(element, &[])?;
                     for item in element.children().filter(Node::is_element) {
@@ -350,6 +364,8 @@ impl Archive {
                         || matches!(
                             kind,
                             "window"
+                                | "objectController"
+                                | "arrayController"
                                 | "viewController"
                                 | "windowController"
                                 | "tabViewItem"
@@ -375,12 +391,25 @@ impl Archive {
         index: usize,
         options: Options<'_>,
     ) -> Result<(&'static [&'static str], Dictionary)> {
-        let (classes, fields): (&[&str], Dictionary) = match node.tag_name().name() {
+        let (classes, mut fields): (&[&str], Dictionary) = match node.tag_name().name() {
             "window" => (
                 &["NSWindowTemplate", "NSObject"],
                 self.window(node, index, options, None)?,
             ),
             "view" | "customView" => self.custom_or_plain_view(node, parent, index, options)?,
+            "objectController" => (
+                &["NSObjectController", "NSController", "NSObject"],
+                self.binding_controller(node, false)?,
+            ),
+            "arrayController" => (
+                &[
+                    "NSArrayController",
+                    "NSObjectController",
+                    "NSController",
+                    "NSObject",
+                ],
+                self.binding_controller(node, true)?,
+            ),
             "windowController" => (
                 &["NSWindowController", "NSResponder", "NSObject"],
                 self.window_controller(node, index, options)?,
@@ -699,6 +728,34 @@ impl Archive {
             ),
             _ => unreachable!(),
         };
+        if matches!(
+            node.tag_name().name(),
+            "button" | "textField" | "windowController" | "viewController"
+        ) {
+            if let Some(class) = node.attribute("customClass") {
+                ensure!(!class.is_empty(), "Empty AppKit custom class");
+                let module = match node.attribute("customModuleProvider") {
+                    Some("target") => Some(
+                        options
+                            .module
+                            .or(node.attribute("customModule"))
+                            .context("AppKit custom class requires a module")?,
+                    ),
+                    None | Some("") => node.attribute("customModule"),
+                    Some(provider) => bail!("Unsupported AppKit class module provider {provider}"),
+                };
+                let runtime =
+                    module.map_or_else(|| class.to_owned(), |module| format!("{module}.{class}"));
+                fields.insert("NSClassName".into(), self.string(&runtime));
+                fields.insert("NSOriginalClassName".into(), self.string(classes[0]));
+                return Ok((&["NSClassSwapper", "NSObject"], fields));
+            }
+            ensure!(
+                node.attribute("customModule").is_none()
+                    && node.attribute("customModuleProvider").is_none(),
+                "Missing AppKit custom class"
+            );
+        }
         Ok((classes, fields))
     }
 
@@ -713,9 +770,12 @@ impl Archive {
             node,
             &[
                 "title",
+                "subtitle",
                 "identifier",
                 "key",
                 "customClass",
+                "customModule",
+                "customModuleProvider",
                 "allowsToolTipsWhenApplicationIsInactive",
                 "autorecalculatesKeyViewLoop",
                 "releasedWhenClosed",
@@ -730,22 +790,35 @@ impl Archive {
                 "hasShadow",
             ],
         )?;
-        // The reference archives use the default animation behavior and no
-        // tooltip-on-inactive flag. Reject other values until verified.
+        let animation = match node.attribute("animationBehavior").unwrap_or("default") {
+            "default" => 0u64,
+            "documentWindow" => 3,
+            other => bail!("Unsupported AppKit window animation behavior {other}"),
+        };
+        // Apple archives use the same window template flags for both explicit
+        // tooltip-on-inactive settings. The AppKit runtime applies its default.
+        boolean(node, "allowsToolTipsWhenApplicationIsInactive", false)?;
+        let explicit_class = node.attribute("customClass");
+        let class = explicit_class.unwrap_or("NSWindow");
+        ensure!(!class.is_empty(), "Empty AppKit window class");
         ensure!(
-            node.attribute("animationBehavior")
-                .is_none_or(|v| v == "default"),
-            "Unsupported AppKit window animation behavior"
+            explicit_class.is_some()
+                || (node.attribute("customModule").is_none()
+                    && node.attribute("customModuleProvider").is_none()),
+            "Missing AppKit window custom class"
         );
-        ensure!(
-            !boolean(node, "allowsToolTipsWhenApplicationIsInactive", false)?,
-            "Unsupported AppKit inactive-window tooltips"
-        );
-        let class = node.attribute("customClass").unwrap_or("NSWindow");
-        ensure!(
-            matches!(class, "NSWindow" | "NSPanel"),
-            "Unsupported AppKit window class {class}"
-        );
+        let module = match node.attribute("customModuleProvider") {
+            Some("target") => Some(
+                options
+                    .module
+                    .or(node.attribute("customModule"))
+                    .context("AppKit custom window class requires a module")?,
+            ),
+            None | Some("") => node.attribute("customModule"),
+            Some(provider) => bail!("Unsupported AppKit class module provider {provider}"),
+        };
+        let runtime_class =
+            module.map_or_else(|| class.to_owned(), |module| format!("{module}.{class}"));
         let mut style = 0u64;
         if let Some(mask) = child(node, "windowStyleMask", "styleMask") {
             attributes(
@@ -795,6 +868,8 @@ impl Archive {
                 flags |= 1 << bit;
             }
         }
+        let mut center_x = false;
+        let mut center_y = false;
         if let Some(mask) = child(node, "windowPositionMask", "initialPositionMask") {
             attributes(
                 mask,
@@ -815,6 +890,22 @@ impl Archive {
             match struts {
                 [true, true, true, true] => flags |= 0x0078_0000,
                 [true, false, false, true] | [false, false, false, false] => (),
+                [true, false, false, false] => {
+                    flags |= 0x0068_2000;
+                    center_y = true;
+                }
+                [false, true, false, false] => {
+                    flags |= 0x0070_2000;
+                    center_y = true;
+                }
+                [false, false, true, false] => {
+                    flags |= 0x0038_2000;
+                    center_x = true;
+                }
+                [false, false, false, true] => {
+                    flags |= 0x0058_2000;
+                    center_x = true;
+                }
                 _ => bail!("Unsupported AppKit window-position struts"),
             }
         }
@@ -852,14 +943,20 @@ impl Archive {
         let screen = rect(child(node, "rect", "screenRect").context("Missing window screenRect")?)?;
         if child(node, "windowPositionMask", "initialPositionMask").is_none() {
             // Apple centers XIB and storyboard windows with the default position mask.
-            frame[0] = screen[0] + (screen[2] - frame[2]) / 2.;
-            frame[1] = screen[1] + (screen[3] - frame[3]) / 2.;
+            center_x = true;
+            center_y = true;
             flags |= 0x0078_2000;
+        }
+        if center_x {
+            frame[0] = screen[0] + (screen[2] - frame[2]) / 2.;
+        }
+        if center_y {
+            frame[1] = screen[1] + (screen[3] - frame[3]) / 2.;
         }
         let window_rect = self.string(&rect_value(frame));
         let screen_rect = self.string(&rect_value(screen));
         let title = self.title(node, options);
-        let class = self.string(class);
+        let class_name = self.string(&runtime_class);
         let backing = match node.attribute("backingType").unwrap_or("buffered") {
             "retained" => 0u64,
             "nonretained" => 1,
@@ -892,7 +989,7 @@ impl Archive {
             ("NSWindowRect", window_rect),
             ("NSScreenRect", screen_rect),
             ("NSWindowTitle", title),
-            ("NSWindowClass", class),
+            ("NSWindowClass", class_name),
             ("NSWindowView", content_uid),
             ("NSViewClass", toolbar_uid),
             ("NSWindowStyleMask", style.into()),
@@ -911,7 +1008,31 @@ impl Archive {
                     .map_or(reference(0), |identifier| self.string(identifier)),
             ),
         ]);
-        fields.insert("NSWindowSubtitle".into(), self.string(""));
+        fields.insert(
+            "NSWindowSubtitle".into(),
+            self.localizable(
+                node,
+                "subtitle",
+                node.attribute("subtitle").unwrap_or(""),
+                options,
+            ),
+        );
+        if animation != 0 {
+            fields.insert("NSWindowAnimationBehavior".into(), animation.into());
+        }
+        if explicit_class.is_some() {
+            let name = self.string(class);
+            let module = module.map_or(reference(0), |module| self.string(module));
+            let class_ref = self.object(
+                &["IBClassReference", "NSObject"],
+                [
+                    ("IBClassName", name),
+                    ("IBModuleName", module),
+                    ("IBModuleProvider", reference(0)),
+                ],
+            );
+            fields.insert("IBClassReference".into(), reference(class_ref));
+        }
         if let Some(value) = minimum {
             fields.insert("NSMinSize".into(), value);
         }
@@ -1213,6 +1334,11 @@ impl Archive {
                 "system" => (".AppleSystemUIFont", 13., 1044u64),
                 "smallSystem" => (".AppleSystemUIFont", 11., 3100u64),
                 "systemBold" => (".AppleSystemUIFontBold", 13., 2072u64),
+                "miniSystem" => (".AppleSystemUIFont", 9., 3614),
+                "label" => (".AppleSystemUIFont", 10., 2843),
+                "menu" => (".AppleSystemUIFont", 13., 1301),
+                "message" => (".AppleSystemUIFont", 13., 1558),
+                "titleBar" => (".AppleSystemUIFontBold", 13., 787),
                 _ => bail!("Unsupported AppKit meta font {meta}"),
             }
         };
@@ -1228,14 +1354,43 @@ impl Archive {
         }
         let name = self.string(font_name);
         let flags = if alternate { 16 } else { flags };
-        Ok(reference(self.object(
-            &["NSFont", "NSObject"],
-            [
-                ("NSName", name),
-                ("NSSize", Value::Real(size)),
-                ("NSfFlags", flags.into()),
-            ],
-        )))
+        let mut fields = dictionary([
+            ("NSName", name),
+            ("NSSize", Value::Real(size)),
+            ("NSfFlags", flags.into()),
+        ]);
+        if named.is_none() && meta == "titleBar" {
+            let keys = [
+                "NSCTFontSizeCategoryAttribute",
+                "NSCTFontUIUsageAttribute",
+                "NSFontSizeAttribute",
+            ]
+            .map(|key| self.string(key));
+            let values = [
+                reference(self.add(3u64.into())),
+                self.string("UICTFontTextStyleHeadline"),
+                reference(self.add(Value::Real(size))),
+            ];
+            let attributes = self.object(
+                &["NSDictionary", "NSObject"],
+                [
+                    ("NS.keys", Value::Array(keys.to_vec())),
+                    ("NS.objects", Value::Array(values.to_vec())),
+                ],
+            );
+            let descriptor = self.object(
+                &["NSFontDescriptor", "NSObject"],
+                [
+                    ("NSFontDescriptorAttributes", reference(attributes)),
+                    ("NSFontDescriptorOptions", 2147517444u64.into()),
+                ],
+            );
+            fields.insert("NSTextStyleDescriptor".into(), reference(descriptor));
+            fields.insert("NSHasWidth".into(), false.into());
+        }
+        let class = self.class(&["NSFont", "NSObject"]);
+        fields.insert("$class".into(), reference(class));
+        Ok(reference(self.add(Value::Dictionary(fields))))
     }
 
     fn control_size(node: Node<'_, '_>) -> Result<u64> {
@@ -1276,11 +1431,21 @@ impl Archive {
         )?;
         ensure!(
             node.attribute("type").is_none_or(|v| v == "push")
-                && node.attribute("bezelStyle").is_none_or(|v| v == "rounded")
                 && node.attribute("alignment").is_none_or(|v| v == "center")
                 && node.attribute("borderStyle").is_none_or(|v| v == "border"),
-            "Only rounded, centered push-button cells are supported"
+            "Only centered push-button cells with a border are supported"
         );
+        let (bezel, flags2) = match node.attribute("bezelStyle").unwrap_or("rounded") {
+            "rounded" => (1u64, 1u64),
+            "regularSquare" => (2, 2),
+            "disclosure" => (5, 5),
+            "helpButton" => (9, 33),
+            "smallSquare" => (10, 34),
+            "texturedRounded" => (11, 35),
+            "recessed" => (13, 45),
+            "roundedDisclosure" => (14, 38),
+            other => bail!("Unsupported AppKit push-button bezel style {other}"),
+        };
         if let Some(behavior) = child(node, "behavior", "behavior") {
             attributes(
                 behavior,
@@ -1325,7 +1490,9 @@ impl Archive {
             ("NSCellFlags", (cell_flags as i32 as i64).into()),
             ("NSCellFlags2", (0x0800_0000u64 | (size << 17)).into()),
             ("NSButtonFlags", flags.into()),
-            ("NSButtonFlags2", 1u64.into()),
+            ("NSButtonFlags2", flags2.into()),
+            ("NSBezelStyle", bezel.into()),
+            ("NSAuxButtonType", 7u64.into()),
             ("NSPeriodicDelay", 400u64.into()),
             ("NSPeriodicInterval", 75u64.into()),
         ]);
@@ -1342,6 +1509,9 @@ impl Archive {
         default: &str,
     ) -> Result<Value> {
         let color = child(node, "color", key);
+        if let Some(color) = color.filter(|color| color.attribute("colorSpace") == Some("custom")) {
+            return self.component_color(color);
+        }
         let name = color.and_then(|n| n.attribute("name")).unwrap_or(default);
         if let Some(node) = color {
             attributes(node, &["key", "name", "catalog", "colorSpace"])?;

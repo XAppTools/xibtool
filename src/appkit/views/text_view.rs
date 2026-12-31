@@ -181,6 +181,8 @@ impl Archive {
                         ("color", "NSColor")
                             | ("font", "NSFont")
                             | ("paragraphStyle", "NSParagraphStyle")
+                            | ("integer", "NSUnderline" | "NSStrikethrough")
+                            | ("real", "NSKern")
                     ),
                 "Unsupported or duplicate AppKit text storage attribute {key}"
             );
@@ -195,18 +197,21 @@ impl Archive {
             self.named_color(node, "textColor", "textColor")?
         };
         let font = self.font_node(child(attributes_node, "font", "NSFont"), 0, false)?;
+        let mut alignment = 0u64;
         if let Some(style) = child(attributes_node, "paragraphStyle", "NSParagraphStyle") {
             attributes(
                 style,
                 &["key", "alignment", "lineBreakMode", "baseWritingDirection"],
             )?;
+            alignment = match style.attribute("alignment").unwrap_or("left") {
+                "left" => 0,
+                "center" => 2,
+                other => bail!("Unsupported AppKit text storage alignment {other}"),
+            };
             ensure!(
                 style
-                    .attribute("alignment")
-                    .is_none_or(|value| value == "left")
-                    && style
-                        .attribute("lineBreakMode")
-                        .is_none_or(|value| value == "wordWrapping")
+                    .attribute("lineBreakMode")
+                    .is_none_or(|value| value == "wordWrapping")
                     && style
                         .attribute("baseWritingDirection")
                         .is_none_or(|value| value == "natural")
@@ -214,22 +219,51 @@ impl Archive {
                 "Unsupported AppKit text storage paragraph style"
             );
         }
-        let paragraph = reference(self.object(
-            &["NSParagraphStyle", "NSObject"],
-            [
-                (
-                    "NSTighteningFactorForTruncation",
-                    Value::Real(0.05f32 as f64),
-                ),
-                ("NSTabStops", reference(0)),
-                ("NSAllowsTighteningForTruncation", 1u64.into()),
-            ],
-        ));
-        let attrs = self.text_attributes(&[
+        let mut paragraph_fields = vec![
+            (
+                "NSTighteningFactorForTruncation",
+                Value::Real(0.05f32 as f64),
+            ),
+            ("NSTabStops", reference(0)),
+            ("NSAllowsTighteningForTruncation", 1u64.into()),
+        ];
+        if alignment != 0 {
+            paragraph_fields.push(("NSAlignment", alignment.into()));
+        }
+        let paragraph = reference(self.object(&["NSParagraphStyle", "NSObject"], paragraph_fields));
+        let mut entries = vec![
             ("NSColor", color),
             ("NSFont", font),
             ("NSParagraphStyle", paragraph),
-        ]);
+        ];
+        for key in ["NSUnderline", "NSStrikethrough"] {
+            if let Some(value) = child(attributes_node, "integer", key) {
+                attributes(value, &["key", "value"])?;
+                ensure!(
+                    !value.children().any(|child| child.is_element()),
+                    "Unexpected nested AppKit text storage attribute {key}"
+                );
+                let raw: i64 = value
+                    .attribute("value")
+                    .context("Missing AppKit text style value")?
+                    .parse()?;
+                ensure!(raw >= 0, "Invalid AppKit text style value {key}");
+                entries.push((key, reference(self.add(raw.into()))));
+            }
+        }
+        if let Some(value) = child(attributes_node, "real", "NSKern") {
+            attributes(value, &["key", "value"])?;
+            ensure!(
+                !value.children().any(|child| child.is_element())
+                    && value.attribute("value").is_some(),
+                "Invalid AppKit text kerning"
+            );
+            entries.push((
+                "NSKern",
+                reference(self.add(Value::Real(numeric(value, "value", 0.)?))),
+            ));
+        }
+        let attrs = self.text_attributes(&entries);
         Ok((text, attrs))
     }
 

@@ -429,7 +429,7 @@ fn appkit_invalid_layout_features_fail_before_publication() {
         ),
         (
             source.replace("type=\"push\"", "type=\"bevel\""),
-            "Only rounded, centered push-button cells are supported",
+            "Only centered push-button cells with a border are supported",
         ),
         (
             source.replace(

@@ -65,21 +65,22 @@ impl Archive {
         let subviews = children(node, "subviews")
             .next()
             .context("Missing AppKit split view subviews")?;
+        let mut holding_priorities = Vec::new();
         if let Some(priorities) = children(node, "holdingPriorities").next() {
             attributes(priorities, &[])?;
-            let mut count = 0;
             for priority in priorities.children().filter(Node::is_element) {
                 attributes(priority, &["value"])?;
+                let value = numeric(priority, "value", 250.)?;
                 ensure!(
                     priority.has_tag_name("real")
-                        && numeric(priority, "value", 250.)? == 250.
+                        && (0. ..=1000.).contains(&value)
                         && !priority.children().any(|node| node.is_element()),
-                    "Only default AppKit split view holding priorities are supported"
+                    "Invalid AppKit split view holding priority"
                 );
-                count += 1;
+                holding_priorities.push(value);
             }
             ensure!(
-                count == subviews.children().filter(Node::is_element).count(),
+                holding_priorities.len() == subviews.children().filter(Node::is_element).count(),
                 "AppKit split view holding priority count does not match subviews"
             );
         }
@@ -95,6 +96,23 @@ impl Archive {
             boolean(node, "vertical", false)?.into(),
         );
         fields.insert("NSDividerStyle".into(), style.into());
+        if holding_priorities.iter().any(|priority| *priority != 250.) {
+            let keys = (0..holding_priorities.len())
+                .map(|index| reference(self.add((index as u64).into())))
+                .collect();
+            let values = holding_priorities
+                .into_iter()
+                .map(|value| reference(self.add(Value::Real(value))))
+                .collect();
+            let priorities = self.object(
+                &["NSMutableDictionary", "NSDictionary", "NSObject"],
+                [
+                    ("NS.keys", Value::Array(keys)),
+                    ("NS.objects", Value::Array(values)),
+                ],
+            );
+            fields.insert("NSHoldingPriorities".into(), reference(priorities));
+        }
         if let Some(name) = node.attribute("autosaveName") {
             fields.insert("NSAutosaveName".into(), self.string(name));
         }

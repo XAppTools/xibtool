@@ -1,4 +1,4 @@
-//! AppKit cell-based table and outline view graphs.
+//! AppKit table and outline view graphs, including reusable cell NIBs.
 use super::{extras::view_attributes, *};
 
 impl Archive {
@@ -18,6 +18,7 @@ impl Archive {
                 "columnAutoresizingStyle",
                 "rowHeight",
                 "outlineTableColumn",
+                "viewBased",
             ],
         )?;
         ensure!(
@@ -35,6 +36,80 @@ impl Archive {
             ids.push(self.ids[column.attribute("id").unwrap()]);
         }
         ensure!(!ids.is_empty(), "Empty AppKit table columns");
+        let has_prototypes = columns
+            .children()
+            .filter(Node::is_element)
+            .any(|column| children(column, "prototypeCellViews").next().is_some());
+        if node.attribute("viewBased").is_some() {
+            ensure!(
+                boolean(node, "viewBased", false)? == has_prototypes,
+                "AppKit view-based table requires reusable prototypes"
+            );
+        }
+        if has_prototypes {
+            let frame = rect(child(node, "rect", "frame").context("Missing AppKit table frame")?)?;
+            let mut keys = Vec::new();
+            let mut values = Vec::new();
+            let mut seen = BTreeSet::new();
+            for column in columns.children().filter(Node::is_element) {
+                let Some(group) = children(column, "prototypeCellViews").next() else {
+                    continue;
+                };
+                let column_id = self.ids[column.attribute("id").unwrap()];
+                for prototype in group.children().filter(Node::is_element) {
+                    let identifier = prototype
+                        .attribute("identifier")
+                        .filter(|value| !value.is_empty())
+                        .context("Missing AppKit table prototype identifier")?;
+                    ensure!(
+                        seen.insert(identifier),
+                        "Duplicate AppKit table prototype identifier {identifier}"
+                    );
+                    let mut prototype_frame = rect(
+                        child(prototype, "rect", "frame")
+                            .context("Missing AppKit prototype frame")?,
+                    )?;
+                    // Apple places the captured prototype inside the table's
+                    // leading cell inset while preserving the original row height.
+                    ensure!(
+                        frame[2] >= 11. && ids.len() == 1,
+                        "Unsupported AppKit table prototype geometry"
+                    );
+                    prototype_frame[0] = 11.;
+                    prototype_frame[1] = 1.;
+                    prototype_frame[2] = frame[2] - 11.;
+                    self.populate(prototype, column_id, options)?;
+                    let prototype_id = self.ids[prototype.attribute("id").unwrap()];
+                    self.update_view_frame(prototype_id, prototype_frame);
+                    let bytes = self.reusable_table_nib(prototype, prototype_frame, options)?;
+                    let data = reference(self.add(Value::Data(bytes)));
+                    let nib = self.object(
+                        &["NSNib", "NSObject"],
+                        [
+                            ("NSNibFileData", data),
+                            ("NSNibFileIsKeyed", true.into()),
+                            ("NSNibFileUseParentBundle", true.into()),
+                            ("NSNibFileImages", reference(0)),
+                            ("NSNibFileSounds", reference(0)),
+                        ],
+                    );
+                    keys.push(self.string(identifier));
+                    values.push(reference(nib));
+                }
+            }
+            ensure!(!keys.is_empty(), "Empty AppKit table prototype group");
+            let reusable = self.object(
+                &["NSMutableDictionary", "NSDictionary", "NSObject"],
+                [
+                    ("NS.keys", Value::Array(keys)),
+                    ("NS.objects", Value::Array(values)),
+                ],
+            );
+            fields.insert(
+                "NSTableViewArchivedReusableViewsKey".into(),
+                reference(reusable),
+            );
+        }
         if let Some(selected) = node.attribute("outlineTableColumn") {
             ensure!(
                 node.has_tag_name("outlineView") && self.ids.get(selected) == ids.first(),
@@ -115,6 +190,49 @@ impl Archive {
             fields.insert("NSOutineViewStronglyReferencesItems".into(), true.into());
         }
         Ok(fields)
+    }
+
+    fn reusable_table_nib(
+        &self,
+        prototype: Node<'_, '_>,
+        frame: [f64; 4],
+        options: Options<'_>,
+    ) -> Result<Vec<u8>> {
+        let mut archive = Archive::new();
+        let name = archive.string("NSObject");
+        archive.root = archive.object(&["NSCustomObject", "NSObject"], [("NSClassName", name)]);
+        let objects = prototype
+            .ancestors()
+            .find(|ancestor| ancestor.has_tag_name("objects"))
+            .context("Missing AppKit table prototype objects group")?;
+        for placeholder in children(objects, "customObject") {
+            let id = placeholder
+                .attribute("id")
+                .context("Missing AppKit placeholder identifier")?;
+            match placeholder.attribute("userLabel") {
+                Some("File's Owner") => {
+                    archive.ids.insert(id.into(), archive.root);
+                }
+                Some("First Responder") => {
+                    archive.ids.insert(id.into(), 0);
+                }
+                Some("Application") => {
+                    let name = archive.string("NSApplication");
+                    let application =
+                        archive.object(&["NSCustomObject", "NSObject"], [("NSClassName", name)]);
+                    archive.ids.insert(id.into(), application);
+                    archive.parents.push((application, archive.root));
+                }
+                _ => (),
+            }
+        }
+        archive.allocate(prototype, archive.root)?;
+        archive.on_image = archive.custom_resource("NSMenuCheckmark");
+        archive.mixed_image = archive.custom_resource("NSMenuMixedState");
+        archive.populate(prototype, archive.root, options)?;
+        let prototype_id = archive.ids[prototype.attribute("id").unwrap()];
+        archive.update_view_frame(prototype_id, frame);
+        super::super::modern::write(&mut archive)
     }
 
     pub(super) fn table_column(

@@ -783,7 +783,14 @@ fn attributes(node: Node<'_, '_>, supported: &[&str]) -> Result<()> {
             matches!(attr.name(), "id" | "userLabel")
                 || supported.contains(&attr.name())
                 || (views::is_view(node.tag_name().name())
-                    && matches!(attr.name(), "identifier" | "toolTip")),
+                    && matches!(attr.name(), "identifier" | "toolTip"))
+                || (matches!(
+                    node.tag_name().name(),
+                    "button" | "textField" | "viewController" | "windowController"
+                ) && matches!(
+                    attr.name(),
+                    "customClass" | "customModule" | "customModuleProvider"
+                )),
             "Unsupported AppKit attribute {} in <{}> id={}",
             attr.name(),
             node.tag_name().name(),

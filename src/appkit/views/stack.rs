@@ -25,16 +25,17 @@ impl Archive {
             .attribute("orientation")
             .is_none_or(|value| value == "vertical");
         let horizontal = node.attribute("orientation") == Some("horizontal");
-        ensure!(
-            node.attribute("distribution")
-                .is_none_or(|value| value == "fill")
-                && ((vertical
-                    && node
-                        .attribute("alignment")
-                        .is_none_or(|value| value == "leading"))
-                    || (horizontal && node.attribute("alignment") == Some("top"))),
-            "Unsupported AppKit stack view distribution, orientation or alignment"
-        );
+        let distribution = match node.attribute("distribution").unwrap_or("fill") {
+            "fill" => 0u64,
+            "fillEqually" if horizontal => 1,
+            other => bail!("Unsupported AppKit stack view distribution {other}"),
+        };
+        let (alignment, secondary) = match (vertical, node.attribute("alignment")) {
+            (true, None | Some("leading")) => (5u64, 1u64),
+            (false, Some("top")) if horizontal => (3, 1),
+            (false, Some("centerY")) if horizontal => (10, 3),
+            _ => bail!("Unsupported AppKit stack view orientation or alignment"),
+        };
         let group = children(node, "subviews")
             .next()
             .context("Missing AppKit stack view subviews")?;
@@ -44,6 +45,7 @@ impl Archive {
             .map(|child| self.ids[child.attribute("id").unwrap()])
             .collect();
         ensure!(!ids.is_empty(), "Empty AppKit stack view");
+        let mut visibility = Vec::new();
         for (group, element, expected) in [
             ("visibilityPriorities", "integer", 1000.),
             ("customSpacing", "real", f32::MAX as f64),
@@ -57,12 +59,24 @@ impl Archive {
                 );
                 for child in children {
                     attributes(child, &["value"])?;
+                    let value = numeric(child, "value", expected)?;
                     ensure!(
                         child.has_tag_name(element)
-                            && numeric(child, "value", expected)? == expected
                             && !child.children().any(|nested| nested.is_element()),
-                        "Only default AppKit stack view custom spacing and visibility priorities are supported"
+                        "Invalid AppKit stack priority or spacing"
                     );
+                    if element == "integer" {
+                        ensure!(
+                            (0. ..=1000.).contains(&value) && value.fract() == 0.,
+                            "Invalid AppKit stack visibility priority"
+                        );
+                        visibility.push(value);
+                    } else {
+                        ensure!(
+                            value == expected,
+                            "Custom AppKit stack spacing is unsupported"
+                        );
+                    }
                 }
             }
         }
@@ -123,6 +137,28 @@ impl Archive {
         );
         let frame = self.string("{0, 0}");
         let children = self.array(&ids, true);
+        let visibility_priorities = if visibility.iter().any(|priority| *priority != 1000.) {
+            let mut fields = dictionary([("$0", 517u64.into()), ("$1", 0u64.into())]);
+            let mut count = 0;
+            for (id, value) in ids.iter().zip(visibility) {
+                if value == 1000. {
+                    continue;
+                }
+                fields.insert(format!("${}", 2 + count * 2), reference(*id));
+                fields.insert(
+                    format!("${}", 3 + count * 2),
+                    reference(self.add(Value::Real(value))),
+                );
+                count += 1;
+            }
+            fields.insert(format!("${}", 2 + count * 2), reference(0));
+            fields.insert("NS.count".into(), (count as u64).into());
+            let class = self.class(&["NSMapTable", "NSObject"]);
+            fields.insert("$class".into(), reference(class));
+            reference(self.add(Value::Dictionary(fields)))
+        } else {
+            reference(0)
+        };
         let container = reference(self.object(
             &["NSStackViewContainer", "NSView", "NSResponder", "NSObject"],
             [
@@ -140,17 +176,17 @@ impl Archive {
                     "NSStackViewContainerViewToCustomAfterSpaceMap",
                     reference(0),
                 ),
-                ("NSStackViewContainerVisibilityPriorities", reference(0)),
+                (
+                    "NSStackViewContainerVisibilityPriorities",
+                    visibility_priorities,
+                ),
                 ("NSStackViewContainerNonDroppedViews", children),
             ],
         ));
         for (key, value) in [
             ("NSStackViewOrientation", u64::from(vertical).into()),
-            ("NSStackViewSecondaryAlignment", 1u64.into()),
-            (
-                "NSStackViewAlignment",
-                if vertical { 5u64 } else { 3u64 }.into(),
-            ),
+            ("NSStackViewSecondaryAlignment", secondary.into()),
+            ("NSStackViewAlignment", alignment.into()),
             ("NSStackViewVerticalClippingResistance", Value::Real(1000.)),
             (
                 "NSStackViewHorizontalClippingResistance",
@@ -162,7 +198,7 @@ impl Archive {
                 Value::Real(horizontal_hugging),
             ),
             ("NSStackViewSpacing", Value::Real(spacing)),
-            ("NSStackViewdistribution", 0u64.into()),
+            ("NSStackViewdistribution", distribution.into()),
             ("NSStackViewEdgeInsets.top", Value::Real(0.)),
             ("NSStackViewEdgeInsets.left", Value::Real(0.)),
             ("NSStackViewEdgeInsets.right", Value::Real(0.)),

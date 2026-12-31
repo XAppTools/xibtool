@@ -387,7 +387,7 @@ impl Archive {
         Ok(fields)
     }
 
-    fn component_color(&mut self, node: Node<'_, '_>) -> Result<Value> {
+    pub(super) fn component_color(&mut self, node: Node<'_, '_>) -> Result<Value> {
         attributes(
             node,
             &[
