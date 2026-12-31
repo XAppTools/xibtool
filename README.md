@@ -157,14 +157,16 @@ Controller nesting and specialized presentation options require their own
 reference formats and runtime checks.
 
 Additional window position modes, controller relationships outside supported
-storyboards, other button and cell styles, non-sRGB custom colors,
-nonstandard split holding priorities, additional stack distributions and
-alignments, horizontal or bordered scroll configurations, view-based table
-prototypes, other collection layouts, custom layout guides, and arbitrary
-attributed text runs require additional reference formats. Named fonts, nonempty placeholders, specialized
-binding controllers, nested binding options, and runtime attribute types
-beyond strings and Booleans remain unsupported. The compiler rejects unsupported objects and properties before
-publishing any output. Cocoa Touch compiler modes apply to iOS only.
+storyboards, other button and cell styles, explicit color spaces beyond sRGB,
+Display P3 and gamma 2.2 gray, nonstandard split holding priorities, additional
+stack distributions and alignments, and scroll configurations outside the two
+supported forms require additional reference formats. The same applies to
+view-based table prototypes, other collection layouts, custom layout guides,
+and attributed text attributes outside the supported runs. Other system font
+variants, specialized binding controllers, nested binding options, and runtime
+attribute types beyond strings and Booleans remain unsupported. The compiler
+rejects unsupported objects and properties before publishing any output.
+Cocoa Touch compiler modes apply to iOS only.
 
 ## iOS 26 and 27
 
