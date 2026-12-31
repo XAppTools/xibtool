@@ -57,10 +57,10 @@ The AppKit compiler writes a binary NSKeyedArchiver NIB for these objects:
   keyboard equivalents and modifier masks.
 - Menu title localization, imported translations and companion strings.
 - NSWindow and NSPanel templates with content views, window styles,
-  visibility, geometry, backed windows, and frame autosave names.
-- NSView, rounded push buttons, regular-square checkboxes, radio buttons,
+  visibility, geometry, backed windows, identifiers and frame autosave names.
+- NSView, rounded push buttons, regular-square checkboxes, radio buttons, toggle buttons,
   and their cells.
-- Text fields with text, editability, standard system fonts and named
+- Text fields with text, placeholders, editability, named and standard system fonts and named
   System colors.
 - Determinate progress bars and indeterminate progress indicators with
   regular or small control sizes and numeric ranges.
@@ -68,22 +68,24 @@ The AppKit compiler writes a binary NSKeyedArchiver NIB for these objects:
 - Secure text and search fields with standard cells and input attributes.
 - Continuous linear sliders and steppers, switches, explicit date values,
   segmented controls with text labels, popup buttons with menus, combo
-  boxes with string items, and color wells with explicit sRGB or named
-  System colors.
+  boxes with string items, and color wells with explicit sRGB, Display P3,
+  grayscale or named System colors.
 - Image controls with declared named resources and standard cell styles,
   empty path controls, visual effect views, split views with default
   holding priorities, primary boxes, top-tab views, and borderless
   scroll views with a vertical scroller.
-- Vertical, leading-aligned stack views with fill distribution and default
+- Vertical leading-aligned and horizontal top-aligned stack views with fill distribution
+  and default
   child visibility and spacing priorities.
 - Cell-based table and outline views, table cell views, flow-layout
   collection views and collection view items.
-- Text views with a single attributed text run and standard system colors
+- Text views with attributed text runs and standard system colors
   and fonts.
 - Window toolbars with regular custom items and flexible space items.
-- Safe-area guides, layout guide constraints, and accessibility
+- Safe-area and layout-margins guides, layout guide constraints, and accessibility
   description connectors.
-- Custom NSView objects and runtime attributes with string or Boolean values.
+- Custom NSView objects, view identifiers, tooltips and runtime attributes
+  with string or Boolean values.
 - Standalone NSWindowController template graphs. A window controller without
   a content view controller has the same Apple reference limitation:
   NSWindowController does not load a window until a content view controller
@@ -91,6 +93,11 @@ The AppKit compiler writes a binary NSKeyedArchiver NIB for these objects:
 - View hierarchies, autoresizing, explicit layout priorities and constraints
   between supported views. Use File's Owner and outlets to connect a window
   to its NSWindowController and a view to its NSViewController.
+- Explicit `<outletCollection>` connections using ordered NSArray replacement
+  or NSMutableArray append. This XIB input extension uses the native
+  NSNibOutletCollectionConnector archive graph. Apple ibtool rejects this
+  XML element for AppKit. Each destination must belong to the same NIB.
+  NSSet and inconsistent collection settings are rejected.
 - Basic Cocoa bindings with typed string, Boolean and integer options.
   A chained binding can refer to an earlier binding on the same object.
 
@@ -102,9 +109,14 @@ The paired source and keyed archive files in TextMate's git.tmbundle for
 and [RevisionSelector](https://github.com/textmate/git.tmbundle/tree/master/Support/nibs/RevisionSelector.nib)
 establish desktop view, control, window, layout and constraint fields.
 The private macOS AppKit controls workflow captures the corresponding Apple
-NIBArchive graphs with Xcode 26.6. The embedded sRGB profile comes from
-[Compact ICC Profiles](https://github.com/saucecontrol/Compact-ICC-Profiles/blob/master/profiles/sRGB-v4.icc)
-(CC0 1.0, Git blob d9f3c055bd4d7573124090569e1b9533932214eb).
+NIBArchive graphs with Xcode 26.6. The embedded color profiles come from
+[Compact ICC Profiles](https://github.com/saucecontrol/Compact-ICC-Profiles)
+under CC0 1.0:
+
+- sRGB-v4.icc, Git blob d9f3c055bd4d7573124090569e1b9533932214eb.
+- DisplayP3-v4.icc, Git blob 4ee40fb5eeb6dfde851c989ecc7c3ebd496ba9fc.
+- sGrey-v4.icc, Git blob 2187b6786aa7c6a6744aad62599eb70b46118352.
+
 A separate local comparison compiles
 the supported fixtures with both compilers and compares AppKit runtime
 properties.

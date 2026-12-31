@@ -67,14 +67,15 @@ impl Archive {
             }
         }
         let mut fields = self.view_fields(node, parent, index, options)?;
-        // A top-level vertical stack of otherwise unconstrained plain views
+        // A top-level vertical stack of two otherwise unconstrained plain views
         // is anchored by the trailing arranged view in the Apple archive.
-        // Shift its child coordinates along with that containing frame.
+        // Both captured children share the first view origin relative to that frame.
         let arranged: Vec<_> = group.children().filter(Node::is_element).collect();
         if vertical
             && node
                 .parent()
                 .is_some_and(|parent| parent.has_tag_name("objects"))
+            && arranged.len() == 2
             && arranged.iter().all(|view| {
                 view.has_tag_name("view") && children(*view, "constraints").next().is_none()
             })
@@ -93,6 +94,10 @@ impl Archive {
                     trailing[3],
                 ],
             );
+            let first = rect(
+                child(arranged[0], "rect", "frame")
+                    .context("Missing AppKit first arranged view frame")?,
+            )?;
             for (view, id) in arranged.into_iter().zip(&ids) {
                 let frame = rect(
                     child(view, "rect", "frame").context("Missing AppKit arranged view frame")?,
@@ -100,8 +105,8 @@ impl Archive {
                 self.update_view_frame(
                     *id,
                     [
-                        frame[0] - trailing[0],
-                        frame[1] - trailing[1],
+                        first[0] - trailing[0],
+                        first[1] - trailing[1],
                         frame[2],
                         frame[3],
                     ],

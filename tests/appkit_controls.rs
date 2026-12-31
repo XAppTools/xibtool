@@ -741,6 +741,26 @@ fn appkit_stack_collection_and_layout_guides_keep_the_reference_graph() {
         object(&table, &stack["NSFrame"]).as_string(),
         Some("{{0, 48}, {180, 52}}")
     );
+    let views = objects(&table, "NSView");
+    for (view, expected) in views
+        .iter()
+        .zip(["{{0, -48}, {180, 40}}", "{{0, -48}, {180, 52}}"])
+    {
+        assert_eq!(object(&table, &view["NSFrame"]).as_string(), Some(expected));
+    }
+    let table = compile("StackLarge");
+    let stack = objects(&table, "NSStackView")[0];
+    assert_eq!(
+        object(&table, &stack["NSFrame"]).as_string(),
+        Some("{{0, 40}, {240, 80}}")
+    );
+    let views = objects(&table, "NSView");
+    for (view, expected) in views
+        .iter()
+        .zip(["{{0, -40}, {240, 32}}", "{{0, -40}, {240, 80}}"])
+    {
+        assert_eq!(object(&table, &view["NSFrame"]).as_string(), Some(expected));
+    }
 
     let table = compile("Collection");
     let collection = objects(&table, "NSCollectionView")[0];
