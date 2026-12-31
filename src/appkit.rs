@@ -506,13 +506,13 @@ impl Archive {
         for container in children.iter().filter(|n| n.has_tag_name("connections")) {
             attributes(*container, &[])?;
             for connection in container.children().filter(Node::is_element) {
-                self.connect(connection, index)?;
+                self.connect(connection, index, options)?;
             }
         }
         Ok(())
     }
 
-    fn connect(&mut self, node: Node<'_, '_>, source: usize) -> Result<()> {
+    fn connect(&mut self, node: Node<'_, '_>, source: usize, options: Options<'_>) -> Result<()> {
         let kind = node.tag_name().name();
         if kind == "segue" {
             let id = node.attribute("id").context("Missing AppKit segue id")?;
@@ -537,7 +537,7 @@ impl Archive {
             return self.connect_outlet_collection(node, source);
         }
         if kind == "binding" {
-            return self.connect_binding(node, source);
+            return self.connect_binding(node, source, options);
         }
         let (class, target, label) = match kind {
             "outlet" => ("NSNibOutletConnector", "destination", "property"),
@@ -668,7 +668,12 @@ impl Archive {
             .insert(key, (array_id, class.to_owned(), append));
         Ok(())
     }
-    fn connect_binding(&mut self, node: Node<'_, '_>, source: usize) -> Result<()> {
+    fn connect_binding(
+        &mut self,
+        node: Node<'_, '_>,
+        source: usize,
+        localization: Options<'_>,
+    ) -> Result<()> {
         attributes(node, &["destination", "name", "keyPath", "previousBinding"])?;
         let destination_id = node
             .attribute("destination")
@@ -705,7 +710,7 @@ impl Archive {
                     && dictionaries.next().is_none(),
                 "Unsupported AppKit binding options"
             );
-            let options = self.binding_dictionary(options)?;
+            let options = self.binding_dictionary(options, node, localization)?;
             fields.push(("NSOptions", options));
         }
         if let Some(previous) = node.attribute("previousBinding") {
@@ -730,7 +735,12 @@ impl Archive {
         Ok(())
     }
 
-    fn binding_dictionary(&mut self, node: Node<'_, '_>) -> Result<Value> {
+    fn binding_dictionary(
+        &mut self,
+        node: Node<'_, '_>,
+        binding: Node<'_, '_>,
+        options: Options<'_>,
+    ) -> Result<Value> {
         attributes(node, &["key"])?;
         let mut keys = Vec::new();
         let mut values = Vec::new();
@@ -747,10 +757,18 @@ impl Archive {
                 "Unexpected nested AppKit binding option {key}"
             );
             let value = match kind {
-                "dictionary" => self.binding_dictionary(entry)?,
+                "dictionary" => self.binding_dictionary(entry, binding, options)?,
                 "string" => {
                     attributes(entry, &["key"])?;
-                    self.string(entry.text().unwrap_or(""))
+                    let text = entry.text().unwrap_or("");
+                    if node.parent() == Some(binding)
+                        && key == "NSNullPlaceholder"
+                        && binding.attribute("id").is_some()
+                    {
+                        self.localizable(binding, "ibShadowedIsNilPlaceholder", text, options)
+                    } else {
+                        self.string(text)
+                    }
                 }
                 "bool" => {
                     attributes(entry, &["key", "value"])?;

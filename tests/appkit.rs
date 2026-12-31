@@ -1,7 +1,7 @@
 use plist::{Dictionary, Value};
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -515,4 +515,62 @@ fn appkit_binding_chains_keep_previous_connector_and_typed_options() {
         String::from_utf8_lossy(&result.stderr).contains("Missing previous AppKit binding missing")
     );
     assert!(!invalid.exists());
+}
+#[test]
+fn appkit_string_binding_placeholder_localizes_without_converting_typed_values() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = Path::new("tests/fixtures/AppKitExtendedObjectBinding.xib");
+    let strings = tmp.path().join("Binding.strings");
+    assert!(
+        invoke(
+            input,
+            &["--generate-strings-file", strings.to_str().unwrap()]
+        )
+        .status
+        .success()
+    );
+    assert!(
+        fs::read_to_string(&strings)
+            .unwrap()
+            .contains("\"binding.ibShadowedIsNilPlaceholder\" = \"Empty\";")
+    );
+    fs::write(
+        &strings,
+        "\"binding.ibShadowedIsNilPlaceholder\" = \"Translated empty\";",
+    )
+    .unwrap();
+    let output = tmp.path().join("LocalizedBinding.nib");
+    assert!(
+        invoke(
+            input,
+            &[
+                "--import-strings-file",
+                strings.to_str().unwrap(),
+                "--compile",
+                output.to_str().unwrap()
+            ]
+        )
+        .status
+        .success()
+    );
+    let archive = Value::from_file(&output).unwrap();
+    let table = archive.as_dictionary().unwrap()["$objects"]
+        .as_array()
+        .unwrap();
+    assert!(table.contains(&Value::String("Translated empty".into())));
+    for name in ["BindingReal", "BindingDictionary"] {
+        let input = PathBuf::from(format!("tests/fixtures/AppKitExtended{name}.xib"));
+        let strings = tmp.path().join(format!("{name}.strings"));
+        assert!(
+            invoke(
+                &input,
+                &["--generate-strings-file", strings.to_str().unwrap()]
+            )
+            .status
+            .success()
+        );
+        let text = fs::read_to_string(strings).unwrap();
+        assert!(!text.contains("binding.ibShadowedIsNilPlaceholder"));
+        assert!(text.contains("\"password-cell.placeholderString\" = \"Type a value\";"));
+    }
 }

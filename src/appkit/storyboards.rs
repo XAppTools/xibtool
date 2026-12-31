@@ -326,7 +326,7 @@ fn application(
             child.tag_name().name()
         );
         for connection in child.children().filter(Node::is_element) {
-            archive.connect(connection, app_id)?;
+            archive.connect(connection, app_id, options)?;
         }
     }
     write(&mut archive, "MainMenu".into())
@@ -377,6 +377,7 @@ fn view_nib(
         archive.connect(
             connection,
             controller.context("Missing AppKit controller placeholder")?,
+            options,
         )?;
     }
     write(&mut archive, name.into())
@@ -740,14 +741,14 @@ fn container_controller(
         .children()
         .filter(|n| n.is_element() && !n.has_tag_name("segue"))
     {
-        archive.connect(connection, controller)?;
+        archive.connect(connection, controller, options)?;
     }
     for connection in view
         .children()
         .filter(|n| n.has_tag_name("connections"))
         .flat_map(|n| n.children().filter(Node::is_element))
     {
-        archive.connect(connection, view_id)?;
+        archive.connect(connection, view_id, options)?;
     }
     let storyboard = placeholder(archive);
     outlet(archive, controller, storyboard, "storyboard");
@@ -853,7 +854,7 @@ fn window_nib(
     }
     for group in window.children().filter(|n| n.has_tag_name("connections")) {
         for connection in group.children().filter(Node::is_element) {
-            archive.connect(connection, window_id)?;
+            archive.connect(connection, window_id, options)?;
         }
     }
     let controller_storyboard = placeholder(&mut archive);
