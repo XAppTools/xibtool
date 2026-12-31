@@ -10,7 +10,9 @@ impl Archive {
         options: Options<'_>,
     ) -> Result<Dictionary> {
         attributes(node, &["key"])?;
-        let view = child(node, "view", "view").context("Missing AppKit view controller view")?;
+        let view = child(node, "view", "view")
+            .or_else(|| child(node, "customView", "view"))
+            .context("Missing AppKit view controller view")?;
         self.populate(view, index, options)?;
         Ok(dictionary([
             ("NSView", reference(self.ids[view.attribute("id").unwrap()])),

@@ -1,7 +1,7 @@
 //! Additional control and container fields verified by Apple reference NIBs.
 use super::*;
 
-fn view_attributes(node: Node<'_, '_>, extra: &[&str]) -> Result<()> {
+pub(super) fn view_attributes(node: Node<'_, '_>, extra: &[&str]) -> Result<()> {
     let mut allowed = vec![
         "key",
         "hidden",
@@ -19,7 +19,7 @@ fn view_attributes(node: Node<'_, '_>, extra: &[&str]) -> Result<()> {
 }
 
 impl Archive {
-    fn control_metadata(
+    pub(super) fn control_metadata(
         &mut self,
         node: Node<'_, '_>,
         fields: &mut Dictionary,
@@ -48,7 +48,7 @@ impl Archive {
         Ok(())
     }
 
-    fn default_hugging(&mut self, fields: &mut Dictionary, priority: &str) {
+    pub(super) fn default_hugging(&mut self, fields: &mut Dictionary, priority: &str) {
         if !fields.contains_key("NSHuggingPriority") {
             fields.insert("NSHuggingPriority".into(), self.string(priority));
         }
@@ -327,26 +327,30 @@ impl Archive {
         ]))
     }
 
-    pub(super) fn secure_text_field(
+    pub(super) fn special_text_field(
         &mut self,
         node: Node<'_, '_>,
         parent: usize,
         index: usize,
         options: Options<'_>,
+        cell_kind: &str,
     ) -> Result<Dictionary> {
-        let mut fields = self.control(node, parent, index, options, "secureTextFieldCell")?;
-        let cell = child(node, "secureTextFieldCell", "cell").unwrap();
+        let mut fields = self.control(node, parent, index, options, cell_kind)?;
+        let cell = child(node, cell_kind, "cell").unwrap();
         ensure!(
             cell.attribute("alignment")
                 .is_none_or(|value| value == "natural")
                 && cell
                     .attribute("lineBreakMode")
                     .is_none_or(|value| value == "wordWrapping"),
-            "Unsupported AppKit secure text field alignment or line break mode"
+            "Unsupported AppKit search or secure text field alignment or line break mode"
         );
         self.control_metadata(node, &mut fields, Self::control_size(cell)?, 4, false, 4)?;
         self.default_hugging(&mut fields, "{250, 250}");
-        fields.insert("NSAllowsWritingTools".into(), false.into());
+        fields.insert(
+            "NSAllowsWritingTools".into(),
+            (cell_kind == "comboBoxCell").into(),
+        );
         fields.insert(
             "NSTextFieldAllowsWritingToolsAffordance".into(),
             false.into(),
@@ -371,6 +375,125 @@ impl Archive {
         }
         let locale = self.add("NSAllRomanInputSourcesLocaleIdentifier".into());
         fields.insert("NSAllowedInputLocales".into(), self.array(&[locale], false));
+        Ok(fields)
+    }
+
+    pub(super) fn search_text_cell(
+        &mut self,
+        node: Node<'_, '_>,
+        parent: usize,
+        index: usize,
+        options: Options<'_>,
+    ) -> Result<Dictionary> {
+        let mut fields = self.text_cell(node, parent, options)?;
+        let flags = fields["NSCellFlags"].as_signed_integer().unwrap();
+        if boolean(node, "editable", false)? {
+            fields.insert("NSCellFlags".into(), (flags | 1).into());
+        }
+        let search = self.internal_search_button(parent, index, false);
+        let cancel = self.internal_search_button(parent, index, true);
+        fields.insert("NSSearchButtonCell".into(), reference(search));
+        fields.insert("NSCancelButtonCell".into(), reference(cancel));
+        fields.insert("NSMaximumRecents".into(), 255u64.into());
+        fields.insert("NSSearchFieldFlags".into(), Value::Data(vec![6, 0, 0, 0]));
+        fields.insert("NSAutomaticTextCompletionStored".into(), true.into());
+        Ok(fields)
+    }
+
+    fn internal_search_button(&mut self, parent: usize, target: usize, cancel: bool) -> usize {
+        let action = self.string(if cancel {
+            "_searchFieldCancel:"
+        } else {
+            "_searchFieldSearch:"
+        });
+        let key = self.string("");
+        let flags = if cancel { i32::MIN as i64 } else { 0 };
+        let mut fields = vec![
+            ("NSCellFlags", flags.into()),
+            ("NSCellFlags2", 0u64.into()),
+            ("NSControlView", reference(parent)),
+            ("NSTarget", reference(target)),
+            ("NSAction", action),
+            ("NSButtonFlags", 0x0840_4000u64.into()),
+            ("NSButtonFlags2", 0u64.into()),
+            ("NSBezelStyle", 0u64.into()),
+            ("NSKeyEquivalent", key),
+            ("NSPeriodicDelay", 400u64.into()),
+            ("NSPeriodicInterval", 75u64.into()),
+            ("NSAuxButtonType", 5u64.into()),
+        ];
+        if cancel {
+            let description = self.string("AXDescription");
+            let value_type = self.string("NSAccessibilityEncodedAttributesValueType");
+            let label = self.string("cancel");
+            let one = reference(self.add(1u64.into()));
+            let entry = self.object(
+                &["NSMutableDictionary", "NSDictionary", "NSObject"],
+                [
+                    ("NS.keys", Value::Array(vec![description, value_type])),
+                    ("NS.objects", Value::Array(vec![label, one])),
+                ],
+            );
+            let overrides = self.array(&[entry], true);
+            fields.push(("NSAccessibilityOverriddenAttributes", overrides));
+        } else {
+            fields.push(("NSContents", self.string("search")));
+        }
+        self.object(
+            &["NSButtonCell", "NSActionCell", "NSCell", "NSObject"],
+            fields,
+        )
+    }
+
+    pub(super) fn box_view(
+        &mut self,
+        node: Node<'_, '_>,
+        parent: usize,
+        index: usize,
+        options: Options<'_>,
+    ) -> Result<Dictionary> {
+        view_attributes(node, &["title", "boxType", "borderType", "titlePosition"])?;
+        ensure!(
+            node.attribute("boxType")
+                .is_none_or(|value| value == "primary")
+                && node
+                    .attribute("borderType")
+                    .is_none_or(|value| value == "line")
+                && node
+                    .attribute("titlePosition")
+                    .is_none_or(|value| value == "atTop"),
+            "Unsupported AppKit NSBox type, border, or title position"
+        );
+        let mut fields = self.view_fields(node, parent, index, options)?;
+        let content =
+            child(node, "view", "contentView").context("Missing AppKit box content view")?;
+        self.populate(content, index, options)?;
+        let content_id = self.ids[content.attribute("id").unwrap()];
+        fields.insert("NSContentView".into(), reference(content_id));
+        fields.insert("NSSubviews".into(), self.array(&[content_id], true));
+        let title = self.title(node, options);
+        let font = self.font(node, 1, false)?;
+        let background = self.named_color(node, "backgroundColor", "textBackgroundColor")?;
+        let text = self.named_color(node, "textColor", "labelColor")?;
+        let title_cell = self.object(
+            &["NSTextFieldCell", "NSActionCell", "NSCell", "NSObject"],
+            [
+                ("NSCellFlags", 0x0400_0000u64.into()),
+                ("NSCellFlags2", 0x0800_0000u64.into()),
+                ("NSContents", title),
+                ("NSSupport", font),
+                ("NSControlView", reference(0)),
+                ("NSBackgroundColor", background),
+                ("NSTextColor", text),
+            ],
+        );
+        fields.insert("NSTitleCell".into(), reference(title_cell));
+        fields.insert("NSOffsets".into(), self.string("{0, 0}"));
+        fields.insert("NSBorderType".into(), 1u64.into());
+        fields.insert("NSBoxType".into(), 0u64.into());
+        fields.insert("NSTitlePosition".into(), 2u64.into());
+        fields.insert("NSTransparent".into(), false.into());
+        fields.insert("IBNSBoxIsUsingDocumentContentView".into(), true.into());
         Ok(fields)
     }
 

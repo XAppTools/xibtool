@@ -1,0 +1,64 @@
+<?xml version='1.0' encoding='utf-8'?>
+<document type="com.apple.InterfaceBuilder3.Cocoa.Storyboard.XIB" version="3.0" toolsVersion="24412" targetRuntime="MacOSX.Cocoa" propertyAccessControl="none" useAutolayout="YES">
+    <dependencies>
+        <deployment identifier="macosx" />
+        <plugIn identifier="com.apple.InterfaceBuilder.CocoaPlugin" version="24412" />
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0" />
+    </dependencies>
+    <scenes>
+        <scene sceneID="App-Sc-a01">
+            <objects>
+                <application id="App-Ob-a01" sceneMemberID="viewController">
+                    <menu key="mainMenu" title="Main menu" systemMenu="main" id="App-Mn-a01">
+                        <items>
+                            <menuItem title="Storyboard fixture" id="App-Mi-a01">
+                                <menu key="submenu" title="Storyboard fixture" systemMenu="apple" id="App-Mn-a02">
+                                    <items>
+                                        <menuItem title="Quit" keyEquivalent="q" id="App-Mi-a02">
+                                            <connections>
+                                                <action selector="terminate:" target="App-Fr-a01" id="App-Ac-a01" />
+                                            </connections>
+                                        </menuItem>
+                                    </items>
+                                </menu>
+                            </menuItem>
+                        </items>
+                    </menu>
+                    <connections><outlet property="delegate" destination="App-De-a01" id="App-Co-a01" /></connections>
+                </application>
+                <customObject id="App-De-a01" customClass="StoryboardDelegate" />
+                <customObject id="App-Fr-a01" userLabel="First Responder" customClass="NSResponder" sceneMemberID="firstResponder" />
+            </objects>
+            <point key="canvasLocation" x="0" y="0" />
+        </scene>
+        <scene sceneID="Win-Sc-a01">
+            <objects>
+                <windowController id="Win-Ct-a01" sceneMemberID="viewController" storyboardIdentifier="PrimaryWindow">
+                    <window key="window" title="Storyboard fixture" releasedWhenClosed="NO" visibleAtLaunch="NO" animationBehavior="default" id="Win-Ob-a01">
+                        <windowStyleMask key="styleMask" titled="YES" closable="YES" resizable="YES" />
+                        <rect key="contentRect" x="120" y="140" width="360" height="180" />
+                        <rect key="screenRect" x="0" y="0" width="1280" height="800" />
+                        <connections><outlet property="delegate" destination="Win-Ct-a01" id="Win-Co-a01" /></connections>
+                    </window>
+                    <connections>
+                        <segue destination="Viw-Ct-a01" kind="relationship" relationship="window.shadowedContentViewController" id="Win-Sg-a01" />
+                    </connections>
+                </windowController>
+                <customObject id="Win-Fr-a01" userLabel="First Responder" customClass="NSResponder" sceneMemberID="firstResponder" />
+            </objects>
+            <point key="canvasLocation" x="0" y="320" />
+        </scene>
+        <scene sceneID="Viw-Sc-a01">
+            <objects>
+                <viewController id="Viw-Ct-a01" customClass="StoryboardViewController" sceneMemberID="viewController" storyboardIdentifier="Content">
+                    <view key="view" id="Viw-Ob-a01">
+                        <rect key="frame" x="0" y="0" width="360" height="180" />
+                        <autoresizingMask key="autoresizingMask" />
+                    </view>
+                </viewController>
+                <customObject id="Viw-Fr-a01" userLabel="First Responder" customClass="NSResponder" sceneMemberID="firstResponder" />
+            </objects>
+            <point key="canvasLocation" x="0" y="640" />
+        </scene>
+    </scenes>
+</document>

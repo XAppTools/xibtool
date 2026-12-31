@@ -396,11 +396,9 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
             }
         }
     }
-    let initial = root
-        .attribute("initialViewController")
-        .context("Missing AppKit initial controller")?;
+    let initial = root.attribute("initialViewController");
     ensure!(
-        windows.contains_key(initial) || views.contains_key(initial),
+        initial.is_none_or(|id| windows.contains_key(id) || views.contains_key(id)),
         "Missing AppKit initial controller"
     );
     let mut files = Vec::new();
@@ -475,7 +473,7 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
             &nib_name,
             options,
         )?);
-        if window_id == initial {
+        if Some(window_id) == initial {
             index.insert(
                 "NSStoryboardDesignatedEntryPointIdentifier".into(),
                 nib_name.clone().into(),
@@ -498,7 +496,7 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
         files.push(view_nib(view, &view_name, options)?);
         if content.attribute("storyboardIdentifier").is_some()
             || !used_views.contains(view_id)
-            || view_id == initial
+            || Some(view_id) == initial
         {
             let name = content
                 .attribute("storyboardIdentifier")
@@ -511,7 +509,7 @@ pub(super) fn compile(root: Node<'_, '_>, options: Options<'_>) -> Result<Compil
             files.push(standalone_nib(
                 content, &view_name, &view_uuid, &name, options,
             )?);
-            if view_id == initial {
+            if Some(view_id) == initial {
                 index.insert(
                     "NSStoryboardDesignatedEntryPointIdentifier".into(),
                     name.clone().into(),

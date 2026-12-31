@@ -11,8 +11,12 @@ use plist::{Dictionary, Value};
 use roxmltree::Node;
 use std::collections::BTreeSet;
 
+mod combo;
+mod containers;
 mod controls;
+mod custom;
 mod extras;
+mod standard;
 
 pub(super) fn is_view(kind: &str) -> bool {
     matches!(
@@ -27,7 +31,20 @@ pub(super) fn is_view(kind: &str) -> bool {
             | "slider"
             | "stepper"
             | "secureTextField"
+            | "searchField"
             | "imageView"
+            | "box"
+            | "customView"
+            | "pathControl"
+            | "segmentedControl"
+            | "datePicker"
+            | "popUpButton"
+            | "tabView"
+            | "scrollView"
+            | "clipView"
+            | "scroller"
+            | "colorWell"
+            | "comboBox"
     )
 }
 
@@ -39,12 +56,23 @@ pub(super) fn is_cell(kind: &str) -> bool {
             | "sliderCell"
             | "stepperCell"
             | "secureTextFieldCell"
+            | "searchFieldCell"
             | "imageCell"
+            | "pathCell"
+            | "segmentedCell"
+            | "datePickerCell"
+            | "popUpButtonCell"
+            | "comboBoxCell"
     )
 }
 
 pub(super) fn is_layout_object(kind: &str) -> bool {
-    is_view(kind) || is_cell(kind) || matches!(kind, "window" | "viewController" | "constraint")
+    is_view(kind)
+        || is_cell(kind)
+        || matches!(
+            kind,
+            "window" | "windowController" | "viewController" | "constraint" | "tabViewItem"
+        )
 }
 
 fn children<'a, 'input>(
@@ -148,9 +176,9 @@ impl Archive {
                 "Duplicate AppKit feature <{name}> key={key} in id={id}"
             );
             match (kind, name, key) {
-                ("window", "view", "contentView") | ("viewController", "view", "view") => {
-                    self.allocate(element, index)?
-                }
+                ("window" | "box", "view" | "customView", "contentView")
+                | ("viewController", "view" | "customView", "view")
+                | ("windowController", "window", "window") => self.allocate(element, index)?,
                 ("window", "rect", "contentRect" | "screenRect")
                 | ("window", "windowStyleMask", "styleMask")
                 | ("window", "windowPositionMask", "initialPositionMask")
@@ -160,7 +188,11 @@ impl Archive {
                 {
                     ()
                 }
-                ("view" | "splitView" | "visualEffectView", "subviews", "") => {
+                (
+                    "view" | "customView" | "splitView" | "visualEffectView" | "clipView",
+                    "subviews",
+                    "",
+                ) => {
                     attributes(element, &[])?;
                     for child in element.children().filter(Node::is_element) {
                         let child_kind = child.tag_name().name();
@@ -189,25 +221,71 @@ impl Archive {
                 | ("slider", "sliderCell", "cell")
                 | ("stepper", "stepperCell", "cell")
                 | ("secureTextField", "secureTextFieldCell", "cell")
-                | ("imageView", "imageCell", "cell") => self.allocate(element, index)?,
-                ("buttonCell" | "textFieldCell" | "secureTextFieldCell", "font", "font")
-                | ("buttonCell", "behavior", "behavior")
+                | ("searchField", "searchFieldCell", "cell")
+                | ("imageView", "imageCell", "cell")
+                | ("pathControl", "pathCell", "cell")
+                | ("segmentedControl", "segmentedCell", "cell")
+                | ("datePicker", "datePickerCell", "cell")
+                | ("popUpButton", "popUpButtonCell", "cell")
+                | ("comboBox", "comboBoxCell", "cell") => self.allocate(element, index)?,
+                (
+                    "buttonCell"
+                    | "textFieldCell"
+                    | "secureTextFieldCell"
+                    | "searchFieldCell"
+                    | "pathCell"
+                    | "segmentedCell"
+                    | "datePickerCell"
+                    | "popUpButtonCell"
+                    | "comboBoxCell",
+                    "font",
+                    "font",
+                )
+                | ("buttonCell" | "popUpButtonCell", "behavior", "behavior")
                 | ("buttonCell", "string", "keyEquivalent" | "title")
                 | (
-                    "textFieldCell" | "secureTextFieldCell",
+                    "textFieldCell" | "secureTextFieldCell" | "searchFieldCell" | "comboBoxCell",
                     "string",
                     "title" | "placeholderString",
                 )
                 | (
-                    "textFieldCell" | "secureTextFieldCell",
+                    "textFieldCell" | "secureTextFieldCell" | "searchFieldCell" | "comboBoxCell",
                     "color",
                     "textColor" | "backgroundColor",
                 ) => (),
+                ("scrollView", "clipView", "contentView")
+                | ("scrollView", "scroller", "verticalScroller")
+                | ("tabViewItem", "view" | "customView", "view") => {
+                    self.allocate(element, index)?
+                }
+                ("tabView", "tabViewItems", "") => {
+                    attributes(element, &[])?;
+                    for item in element.children().filter(Node::is_element) {
+                        ensure!(
+                            item.has_tag_name("tabViewItem"),
+                            "Unsupported AppKit tab item <{}> id={}",
+                            item.tag_name().name(),
+                            item.attribute("id").unwrap_or("?")
+                        );
+                        self.allocate(item, index)?;
+                    }
+                }
+                ("popUpButtonCell", "menu", "menu") => self.allocate(element, index)?,
+                ("colorWell", "color", "color") => (),
+                ("comboBoxCell", "objectValues", "") => (),
                 ("splitView", "holdingPriorities", "") => (),
+                ("segmentedCell", "segments", "")
+                | ("datePickerCell", "date", "date")
+                | ("datePickerCell", "datePickerElements", "datePickerElements")
+                | ("datePickerCell", "color", "backgroundColor" | "textColor") => (),
+                (kind, "userDefinedRuntimeAttributes", "") if is_view(kind) => (),
                 (kind, "connections", "")
                     if is_view(kind)
                         || is_cell(kind)
-                        || matches!(kind, "window" | "viewController") =>
+                        || matches!(
+                            kind,
+                            "window" | "viewController" | "windowController" | "tabViewItem"
+                        ) =>
                 {
                     ()
                 }
@@ -229,9 +307,10 @@ impl Archive {
                 &["NSWindowTemplate", "NSObject"],
                 self.window(node, index, options, None)?,
             ),
-            "view" => (
-                &["NSView", "NSResponder", "NSObject"],
-                self.view(node, parent, index, options)?,
+            "view" | "customView" => self.custom_or_plain_view(node, parent, index, options)?,
+            "windowController" => (
+                &["NSWindowController", "NSResponder", "NSObject"],
+                self.window_controller(node, index, options)?,
             ),
             "viewController" => (
                 &["NSViewController", "NSResponder", "NSObject"],
@@ -306,7 +385,7 @@ impl Archive {
                     "NSResponder",
                     "NSObject",
                 ],
-                self.secure_text_field(node, parent, index, options)?,
+                self.special_text_field(node, parent, index, options, "secureTextFieldCell")?,
             ),
             "secureTextFieldCell" => (
                 &[
@@ -317,6 +396,152 @@ impl Archive {
                     "NSObject",
                 ],
                 self.secure_text_cell(node, parent, options)?,
+            ),
+            "searchField" => (
+                &[
+                    "NSSearchField",
+                    "NSTextField",
+                    "NSControl",
+                    "NSView",
+                    "NSResponder",
+                    "NSObject",
+                ],
+                self.special_text_field(node, parent, index, options, "searchFieldCell")?,
+            ),
+            "searchFieldCell" => (
+                &[
+                    "NSSearchFieldCell",
+                    "NSTextFieldCell",
+                    "NSActionCell",
+                    "NSCell",
+                    "NSObject",
+                ],
+                self.search_text_cell(node, parent, index, options)?,
+            ),
+            "popUpButton" => (
+                &[
+                    "NSPopUpButton",
+                    "NSButton",
+                    "NSControl",
+                    "NSView",
+                    "NSResponder",
+                    "NSObject",
+                ],
+                self.popup_control(node, parent, index, options)?,
+            ),
+            "popUpButtonCell" => (
+                &[
+                    "NSPopUpButtonCell",
+                    "NSMenuItemCell",
+                    "NSButtonCell",
+                    "NSActionCell",
+                    "NSCell",
+                    "NSObject",
+                ],
+                self.popup_cell(node, parent, index, options)?,
+            ),
+            "pathControl" => (
+                &[
+                    "NSPathControl",
+                    "NSControl",
+                    "NSView",
+                    "NSResponder",
+                    "NSObject",
+                ],
+                self.path_control(node, parent, index, options)?,
+            ),
+            "pathCell" => (
+                &["NSPathCell", "NSActionCell", "NSCell", "NSObject"],
+                self.path_cell(node, parent)?,
+            ),
+            "segmentedControl" => (
+                &[
+                    "NSSegmentedControl",
+                    "NSControl",
+                    "NSView",
+                    "NSResponder",
+                    "NSObject",
+                ],
+                self.segmented_control(node, parent, index, options)?,
+            ),
+            "segmentedCell" => (
+                &["NSSegmentedCell", "NSActionCell", "NSCell", "NSObject"],
+                self.segmented_cell(node, parent, options)?,
+            ),
+            "datePicker" => (
+                &[
+                    "NSDatePicker",
+                    "NSControl",
+                    "NSView",
+                    "NSResponder",
+                    "NSObject",
+                ],
+                self.date_picker(node, parent, index, options)?,
+            ),
+            "datePickerCell" => (
+                &["NSDatePickerCell", "NSActionCell", "NSCell", "NSObject"],
+                self.date_picker_cell(node, parent)?,
+            ),
+            "tabView" => (
+                &["NSTabView", "NSView", "NSResponder", "NSObject"],
+                self.tab_view(node, parent, index, options)?,
+            ),
+            "tabViewItem" => (
+                &["NSTabViewItem", "NSObject"],
+                self.tab_view_item(node, parent, index, options)?,
+            ),
+            "scrollView" => (
+                &["NSScrollView", "NSView", "NSResponder", "NSObject"],
+                self.scroll_view(node, parent, index, options)?,
+            ),
+            "clipView" => (
+                &["NSClipView", "NSView", "NSResponder", "NSObject"],
+                self.clip_view(node, parent, index, options)?,
+            ),
+            "scroller" => (
+                &[
+                    "NSScroller",
+                    "NSControl",
+                    "NSView",
+                    "NSResponder",
+                    "NSObject",
+                ],
+                self.scroller(node, parent, index, options)?,
+            ),
+            "colorWell" => (
+                &[
+                    "NSColorWell",
+                    "NSControl",
+                    "NSView",
+                    "NSResponder",
+                    "NSObject",
+                ],
+                self.color_well(node, parent, index, options)?,
+            ),
+            "comboBox" => (
+                &[
+                    "NSComboBox",
+                    "NSTextField",
+                    "NSControl",
+                    "NSView",
+                    "NSResponder",
+                    "NSObject",
+                ],
+                self.special_text_field(node, parent, index, options, "comboBoxCell")?,
+            ),
+            "comboBoxCell" => (
+                &[
+                    "NSComboBoxCell",
+                    "NSTextFieldCell",
+                    "NSActionCell",
+                    "NSCell",
+                    "NSObject",
+                ],
+                self.combo_box_cell(node, parent, index, options)?,
+            ),
+            "box" => (
+                &["NSBox", "NSView", "NSResponder", "NSObject"],
+                self.box_view(node, parent, index, options)?,
             ),
             "imageView" => (
                 &[
@@ -459,7 +684,8 @@ impl Archive {
         if flags & (1 << 27) != 0 {
             self.visible_windows.push(index);
         }
-        let content = child(node, "view", "contentView");
+        let content =
+            child(node, "view", "contentView").or_else(|| child(node, "customView", "contentView"));
         let content_uid = if let Some(content_id) = storyboard_content {
             ensure!(
                 content.is_none(),
@@ -474,7 +700,10 @@ impl Archive {
         let mut frame =
             rect(child(node, "rect", "contentRect").context("Missing window contentRect")?)?;
         let screen = rect(child(node, "rect", "screenRect").context("Missing window screenRect")?)?;
-        if storyboard_content.is_some()
+        let controller_window = node
+            .parent()
+            .is_some_and(|parent| parent.has_tag_name("windowController"));
+        if (storyboard_content.is_some() || controller_window)
             && child(node, "windowPositionMask", "initialPositionMask").is_none()
         {
             // Apple centers storyboard windows with the default position mask.
@@ -533,7 +762,7 @@ impl Archive {
             ),
             ("NSUserInterfaceItemIdentifier", reference(0)),
         ]);
-        if storyboard_content.is_some() {
+        if storyboard_content.is_some() || controller_window {
             fields.insert("NSWindowSubtitle".into(), self.string(""));
         }
         if let Some(value) = minimum {
@@ -556,6 +785,9 @@ impl Archive {
             node,
             &[
                 "key",
+                "customClass",
+                "customModule",
+                "customModuleProvider",
                 "hidden",
                 "autoresizesSubviews",
                 "translatesAutoresizingMaskIntoConstraints",
@@ -697,6 +929,7 @@ impl Archive {
             }
             fields.insert("NSSubviews".into(), self.array(&ids, true));
         }
+        self.runtime_attributes(node, index)?;
         Ok(fields)
     }
 
@@ -915,9 +1148,10 @@ impl Archive {
         // fallback in addition to the name. The runtime can resolve the
         // named color for its actual appearance.
         let white = match name {
-            "controlTextColor" | "textColor" => "0",
+            "controlTextColor" | "textColor" | "labelColor" | "headerTextColor" => "0",
             "controlColor" | "controlBackgroundColor" => "0.66666669",
             "textBackgroundColor" => "1",
+            "gridColor" => "0.4246723652",
             _ => bail!("Unsupported AppKit System color {name}"),
         };
         let mut samples = white.as_bytes().to_vec();
@@ -948,25 +1182,30 @@ impl Archive {
         parent: usize,
         options: Options<'_>,
     ) -> Result<Dictionary> {
-        attributes(
-            node,
-            &[
-                "key",
-                "title",
-                "alignment",
-                "controlSize",
-                "enabled",
-                "editable",
-                "selectable",
-                "scrollable",
-                "drawsBackground",
-                "sendsActionOnEndEditing",
-                "borderStyle",
-                "lineBreakMode",
-                "state",
-                "placeholderString",
-            ],
-        )?;
+        let mut allowed = vec![
+            "key",
+            "title",
+            "alignment",
+            "controlSize",
+            "enabled",
+            "editable",
+            "selectable",
+            "scrollable",
+            "drawsBackground",
+            "sendsActionOnEndEditing",
+            "borderStyle",
+            "lineBreakMode",
+            "state",
+            "placeholderString",
+        ];
+        if node.has_tag_name("comboBoxCell") {
+            allowed.extend_from_slice(&[
+                "numberOfVisibleItems",
+                "completes",
+                "hasVerticalScroller",
+            ]);
+        }
+        attributes(node, &allowed)?;
         let size = Self::control_size(node)?;
         let font = self.font(node, size, false)?;
         let title = keyed_string(node, "title")?;

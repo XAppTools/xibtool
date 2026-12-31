@@ -346,6 +346,11 @@ impl Archive {
                 &["NSMenu", "NSObject"]
             }
             "menuItem" => {
+                let popup = node
+                    .parent()
+                    .and_then(|items| items.parent())
+                    .and_then(|menu| menu.parent())
+                    .filter(|cell| cell.has_tag_name("popUpButtonCell"));
                 attributes(
                     node,
                     &[
@@ -356,8 +361,36 @@ impl Archive {
                         "enabled",
                         "allowsKeyEquivalentLocalization",
                         "allowsKeyEquivalentMirroring",
+                        "state",
                     ],
                 )?;
+                if let Some(cell) = popup {
+                    ensure!(
+                        node.attribute("state").is_none_or(|value| value == "off")
+                            || (node.attribute("state") == Some("on")
+                                && node.parent().unwrap().children().find(Node::is_element)
+                                    == Some(node)),
+                        "Unsupported selection in AppKit popup menu item {id}"
+                    );
+                    ensure!(
+                        !children
+                            .iter()
+                            .any(|child| child.has_tag_name("menu")
+                                || child.has_tag_name("connections")),
+                        "Unsupported nested menu or explicit connections in AppKit popup menu item {id}"
+                    );
+                    fields.insert("NSAction".into(), self.string("_popUpItemAction:"));
+                    fields.insert(
+                        "NSTarget".into(),
+                        reference(self.ids[cell.attribute("id").unwrap()]),
+                    );
+                    fields.insert("NSHiddenInRepresentation".into(), false.into());
+                } else {
+                    ensure!(
+                        node.attribute("state").is_none(),
+                        "Unsupported AppKit menu item state in {id}"
+                    );
+                }
                 fields.insert("NSMenu".into(), reference(parent));
                 fields.insert("NSTitle".into(), self.title(node, options));
                 fields.insert(

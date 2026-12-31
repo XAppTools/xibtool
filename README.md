@@ -65,6 +65,19 @@ The AppKit compiler writes a binary NSKeyedArchiver NIB for these objects:
 - Determinate progress bars and indeterminate progress indicators with
   regular or small control sizes and numeric ranges.
 - Standard NSViewController objects with a connected NSView in XIB files.
+- Secure text and search fields with standard cells and input attributes.
+- Continuous linear sliders and steppers, switches, explicit date values,
+  segmented controls with text labels, popup buttons with menus, combo
+  boxes with string items, and color wells with explicit sRGB or named
+  System colors.
+- Empty image and path controls with standard cell styles, visual effect
+  views, split views with default holding priorities, primary boxes,
+  top-tab views, and borderless scroll views with a vertical scroller.
+- Custom NSView objects and runtime attributes with string or Boolean values.
+- Standalone NSWindowController template graphs. A window controller without
+  a content view controller has the same Apple reference limitation:
+  NSWindowController does not load a window until a content view controller
+  is supplied.
 - View hierarchies, autoresizing, explicit layout priorities and constraints
   between supported views. Use File's Owner and outlets to connect a window
   to its NSWindowController and a view to its NSViewController.
@@ -78,9 +91,13 @@ The paired source and keyed archive files in TextMate's git.tmbundle for
 [CompareBranches](https://github.com/textmate/git.tmbundle/tree/master/Support/nibs/CompareBranches.nib)
 and [RevisionSelector](https://github.com/textmate/git.tmbundle/tree/master/Support/nibs/RevisionSelector.nib)
 establish desktop view, control, window, layout and constraint fields.
-The private macOS reference workflow captures the corresponding Apple
-NIBArchive graphs for checkboxes, radio buttons, progress indicators
-and standard view controllers with Xcode 26.6.
+The private macOS AppKit controls workflow captures the corresponding Apple
+NIBArchive graphs with Xcode 26.6. The embedded sRGB profile comes from
+[Compact ICC Profiles](https://github.com/saucecontrol/Compact-ICC-Profiles/blob/master/profiles/sRGB-v4.icc)
+(CC0 1.0, Git blob d9f3c055bd4d7573124090569e1b9533932214eb).
+A separate local comparison compiles
+the supported fixtures with both compilers and compares AppKit runtime
+properties.
 The offline tests decode the object graph. They check owner identity,
 connections, menus, modifiers, localization, window geometry, controls,
 layout attributes and constraint references. They do not measure Apple byte
@@ -95,12 +112,13 @@ cargo build --locked --offline
 sh tests/appkit-reference.sh target/debug/xibtool
 ```
 
-Additional window position modes, independent controller objects, custom
-views, nonrounded button types, additional controls, layout guides,
-non-System color spaces, named fonts, nonempty placeholders, specialized
-binding controllers and nested binding options,
-runtime attributes and storyboard archives require additional reference
-formats. The compiler rejects unsupported objects and properties before
+Additional window position modes, controller relationships outside supported
+storyboards, other button and cell styles, image resources in image cells,
+non-sRGB custom colors, other split holding priorities, stack views, other scroll
+configurations, table and collection views, and layout guides require
+additional reference formats. Named fonts, nonempty placeholders, specialized
+binding controllers, nested binding options, and runtime attribute types
+beyond strings and Booleans remain unsupported. The compiler rejects unsupported objects and properties before
 publishing any output. Cocoa Touch compiler modes apply to iOS only.
 
 ## iOS 26 and 27

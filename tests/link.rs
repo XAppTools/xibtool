@@ -115,13 +115,15 @@ fn appkit_named_and_standalone_storyboards_link() {
     for (fixture, initial, nibbles) in [
         (
             "AppKitNamed",
-            "PrimaryWindow",
+            Some("PrimaryWindow"),
             vec!["PrimaryWindow", "Content", "MainMenu"],
         ),
-        ("AppKitStandalone", "Standalone", vec!["Standalone"]),
+        ("AppKitStandalone", Some("Standalone"), vec!["Standalone"]),
+        ("AppKitAnonymous", Some("NSViewController-Viw-Ct-a01"), vec!["NSViewController-Viw-Ct-a01"]),
+        ("AppKitNoInitial", None, vec!["PrimaryWindow", "Content", "MainMenu"]),
         (
             "AppKitMultiple",
-            "PrimaryWindow",
+            Some("PrimaryWindow"),
             vec![
                 "PrimaryWindow",
                 "PrimaryWindowSecond",
@@ -152,8 +154,8 @@ fn appkit_named_and_standalone_storyboards_link() {
         let index = plist::Value::from_file(output.join("Info.plist")).unwrap();
         let index = index.as_dictionary().unwrap();
         assert_eq!(
-            index["NSStoryboardDesignatedEntryPointIdentifier"].as_string(),
-            Some(initial)
+            index.get("NSStoryboardDesignatedEntryPointIdentifier").and_then(plist::Value::as_string),
+            initial
         );
         let names = index["NSViewControllerIdentifiersToNibNames"]
             .as_dictionary()

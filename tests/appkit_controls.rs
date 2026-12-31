@@ -238,3 +238,389 @@ fn appkit_secure_text_and_image_cell_subclasses_are_preserved() {
         .unwrap();
     assert_eq!(types.len(), 8);
 }
+
+#[test]
+fn appkit_search_field_and_box_keep_the_apple_internal_objects() {
+    let table = compile("Search");
+    let field = objects(&table, "NSSearchField")[0];
+    let cell = object(&table, &field["NSCell"]).as_dictionary().unwrap();
+    assert_eq!(class(&table, cell), "NSSearchFieldCell");
+    assert_eq!(
+        cell["NSSearchFieldFlags"].as_data(),
+        Some([6, 0, 0, 0].as_slice())
+    );
+    for (key, selector) in [
+        ("NSSearchButtonCell", "_searchFieldSearch:"),
+        ("NSCancelButtonCell", "_searchFieldCancel:"),
+    ] {
+        let button = object(&table, &cell[key]).as_dictionary().unwrap();
+        assert_eq!(class(&table, button), "NSButtonCell");
+        assert_eq!(
+            object(&table, &button["NSTarget"]).as_dictionary().unwrap(),
+            cell
+        );
+        assert_eq!(
+            object(&table, &button["NSAction"]).as_string(),
+            Some(selector)
+        );
+    }
+
+    let table = compile("Box");
+    let container = objects(&table, "NSBox")[0];
+    let views = object(&table, &container["NSSubviews"])
+        .as_dictionary()
+        .unwrap()["NS.objects"]
+        .as_array()
+        .unwrap();
+    assert_eq!(views, &[container["NSContentView"].clone()]);
+    let title = object(&table, &container["NSTitleCell"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(class(&table, title), "NSTextFieldCell");
+    assert_eq!(
+        object(&table, &title["NSContents"]).as_string(),
+        Some("Group")
+    );
+}
+
+#[test]
+fn appkit_custom_view_runtime_attributes_and_window_controller_are_connected() {
+    let table = compile("CustomView");
+    let custom = objects(&table, "NSCustomView")[0];
+    assert_eq!(
+        object(&table, &custom["NSClassName"]).as_string(),
+        Some("ReferenceView")
+    );
+    let class_ref = object(&table, &custom["IBClassReference"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(
+        object(&table, &class_ref["IBClassName"]).as_string(),
+        Some("ReferenceView")
+    );
+    let children = object(&table, &custom["NSSubviews"])
+        .as_dictionary()
+        .unwrap()["NS.objects"]
+        .as_array()
+        .unwrap();
+    let child = object(&table, &children[0]).as_dictionary().unwrap();
+    assert_eq!(
+        object(&table, &child["NSSuperview"])
+            .as_dictionary()
+            .unwrap(),
+        custom
+    );
+
+    let table = compile("RuntimeAttributes");
+    let custom = objects(&table, "NSClassSwapper")[0];
+    let connector = objects(&table, "NSIBUserDefinedRuntimeAttributesConnector")[0];
+    assert_eq!(
+        object(&table, &connector["NSObject"])
+            .as_dictionary()
+            .unwrap(),
+        custom
+    );
+    let paths = object(&table, &connector["NSKeyPaths"])
+        .as_dictionary()
+        .unwrap()["NS.objects"]
+        .as_array()
+        .unwrap();
+    let values = object(&table, &connector["NSValues"])
+        .as_dictionary()
+        .unwrap()["NS.objects"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        paths
+            .iter()
+            .map(|value| object(&table, value).as_string().unwrap())
+            .collect::<Vec<_>>(),
+        ["fixtureText", "fixtureEnabled"]
+    );
+    assert_eq!(
+        object(&table, &values[0]).as_string(),
+        Some("Original runtime value")
+    );
+    assert_eq!(object(&table, &values[1]).as_boolean(), Some(true));
+
+    let table = compile("WindowController");
+    let controller = objects(&table, "NSWindowController")[0];
+    let template = object(&table, &controller["IBWindowTemplate"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(class(&table, template), "NSWindowTemplate");
+    assert_eq!(
+        object(&table, &template["NSWindowRect"]).as_string(),
+        Some("{{810, 450}, {300, 180}}")
+    );
+    let connector = objects(&table, "NSIBUserDefinedRuntimeAttributesConnector")[0];
+    assert_eq!(
+        object(&table, &connector["NSObject"])
+            .as_dictionary()
+            .unwrap(),
+        template
+    );
+}
+
+#[test]
+fn appkit_standard_control_cells_keep_segments_dates_and_menu_targets() {
+    let table = compile("Path");
+    let path = objects(&table, "NSPathControl")[0];
+    let cell = object(&table, &path["NSCell"]).as_dictionary().unwrap();
+    assert_eq!(class(&table, cell), "NSPathCell");
+    assert_eq!(cell["NSDelegate"], cell["NSControlView"]);
+
+    let table = compile("Segmented");
+    let control = objects(&table, "NSSegmentedControl")[0];
+    let cell = object(&table, &control["NSCell"]).as_dictionary().unwrap();
+    let items = object(&table, &cell["NSSegmentImages"])
+        .as_dictionary()
+        .unwrap()["NS.objects"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    let first = object(&table, &items[0]).as_dictionary().unwrap();
+    assert_eq!(first["NSSegmentItemSelected"].as_boolean(), Some(true));
+    assert_eq!(first["NSSegmentItemWidth"].as_real(), Some(60.));
+    assert_eq!(
+        object(&table, &first["NSSegmentItemLabel"]).as_string(),
+        Some("First")
+    );
+
+    let table = compile("DatePicker");
+    let control = objects(&table, "NSDatePicker")[0];
+    let cell = object(&table, &control["NSCell"]).as_dictionary().unwrap();
+    let date = object(&table, &cell["NSContents"]).as_dictionary().unwrap();
+    assert_eq!(class(&table, date), "NSDate");
+    assert_eq!(date["NS.time"].as_real(), Some(0.));
+
+    let table = compile("PopUp");
+    let control = objects(&table, "NSPopUpButton")[0];
+    let cell = object(&table, &control["NSCell"]).as_dictionary().unwrap();
+    let menu = object(&table, &cell["NSMenu"]).as_dictionary().unwrap();
+    let items = object(&table, &menu["NSMenuItems"])
+        .as_dictionary()
+        .unwrap()["NS.objects"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    for item in items {
+        let item = object(&table, item).as_dictionary().unwrap();
+        assert_eq!(
+            object(&table, &item["NSTarget"]).as_dictionary().unwrap(),
+            cell
+        );
+        assert_eq!(
+            object(&table, &item["NSAction"]).as_string(),
+            Some("_popUpItemAction:")
+        );
+    }
+}
+
+#[test]
+fn appkit_tab_and_scroll_containers_preserve_active_and_document_views() {
+    let table = compile("Tab");
+    let tabs = objects(&table, "NSTabView")[0];
+    let items = object(&table, &tabs["NSTabViewItems"])
+        .as_dictionary()
+        .unwrap()["NS.objects"]
+        .as_array()
+        .unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(tabs["NSSelectedTabViewItem"], items[0]);
+    let first = object(&table, &items[0]).as_dictionary().unwrap();
+    let second = object(&table, &items[1]).as_dictionary().unwrap();
+    let views = object(&table, &tabs["NSSubviews"]).as_dictionary().unwrap()["NS.objects"]
+        .as_array()
+        .unwrap();
+    assert_eq!(views, &[first["NSView"].clone()]);
+    let first_view = object(&table, &first["NSView"]).as_dictionary().unwrap();
+    let second_view = object(&table, &second["NSView"]).as_dictionary().unwrap();
+    assert_eq!(
+        object(&table, &first_view["NSSuperview"])
+            .as_dictionary()
+            .unwrap(),
+        tabs
+    );
+    assert!(!second_view.contains_key("NSSuperview"));
+
+    let table = compile("Scroll");
+    let scroll = objects(&table, "NSScrollView")[0];
+    let clip = object(&table, &scroll["NSContentView"])
+        .as_dictionary()
+        .unwrap();
+    let document = object(&table, &clip["NSDocView"]).as_dictionary().unwrap();
+    let scroller = object(&table, &scroll["NSVScroller"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(class(&table, clip), "NSClipView");
+    assert_eq!(
+        object(&table, &document["NSSuperview"])
+            .as_dictionary()
+            .unwrap(),
+        clip
+    );
+    assert_eq!(
+        object(&table, &scroller["NSTarget"])
+            .as_dictionary()
+            .unwrap(),
+        scroll
+    );
+    assert_eq!(scroller["NSPercent"].as_real(), Some(0.4));
+    let gestures = object(&table, &scroll["NSGestureRecognizers"])
+        .as_dictionary()
+        .unwrap()["NS.objects"]
+        .as_array()
+        .unwrap();
+    let pan = object(&table, &gestures[0]).as_dictionary().unwrap();
+    assert_eq!(class(&table, pan), "NSPanGestureRecognizer");
+    assert_eq!(
+        object(&table, &pan["NSGestureRecognizer.target"])
+            .as_dictionary()
+            .unwrap(),
+        scroll
+    );
+}
+
+#[test]
+fn appkit_color_well_retains_srgb_components_and_valid_profile() {
+    let table = compile("ColorWell");
+    let well = objects(&table, "NSColorWell")[0];
+    let color = object(&table, &well["NSColor"]).as_dictionary().unwrap();
+    assert_eq!(color["NSColorSpace"].as_unsigned_integer(), Some(1));
+    assert_eq!(
+        color["NSComponents"].as_data(),
+        Some(b"0.2 0.4 0.6 1".as_slice())
+    );
+    let legacy = std::str::from_utf8(color["NSRGB"].as_data().unwrap())
+        .unwrap()
+        .trim_end_matches('\0');
+    let components = legacy
+        .split_whitespace()
+        .map(|value| value.parse::<f64>().unwrap())
+        .collect::<Vec<_>>();
+    for (actual, expected) in components
+        .iter()
+        .zip([0.1558162719, 0.3198637366, 0.5289341807])
+    {
+        assert!((actual - expected).abs() < 0.0001, "{actual} != {expected}");
+    }
+    let space = object(&table, &color["NSCustomColorSpace"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(space["NSID"].as_unsigned_integer(), Some(7));
+    let profile = object(&table, &space["NSICC"]).as_data().unwrap();
+    assert_eq!(profile.len(), 480);
+    assert_eq!(&profile[36..40], b"acsp");
+}
+
+#[test]
+fn appkit_combo_box_items_and_internal_table_cycle_remain_connected() {
+    let table = compile("ComboBox");
+    let combo = objects(&table, "NSComboBox")[0];
+    let cell = object(&table, &combo["NSCell"]).as_dictionary().unwrap();
+    assert_eq!(class(&table, cell), "NSComboBoxCell");
+    assert_eq!(cell["NSVisibleItemCount"].as_unsigned_integer(), Some(5));
+    let items = object(&table, &cell["NSPopUpListData"])
+        .as_dictionary()
+        .unwrap()["NS.objects"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|value| object(&table, value).as_string().unwrap())
+            .collect::<Vec<_>>(),
+        ["First", "Second"]
+    );
+    let list = object(&table, &cell["NSTableView"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(class(&table, list), "NSComboTableView");
+    assert_eq!(
+        object(&table, &list["NSDataSource"])
+            .as_dictionary()
+            .unwrap(),
+        cell
+    );
+    let columns = object(&table, &list["NSTableColumns"])
+        .as_dictionary()
+        .unwrap()["NS.objects"]
+        .as_array()
+        .unwrap();
+    let column = object(&table, &columns[0]).as_dictionary().unwrap();
+    assert_eq!(class(&table, column), "NSTableColumn");
+    assert_eq!(
+        object(&table, &column["NSTableView"])
+            .as_dictionary()
+            .unwrap(),
+        list
+    );
+    let data = object(&table, &column["NSDataCell"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(
+        object(&table, &data["NSControlView"])
+            .as_dictionary()
+            .unwrap(),
+        list
+    );
+}
+
+#[test]
+fn appkit_storyboard_controls_encode_numeric_and_data_foundation_objects() {
+    let source = include_str!("fixtures/AppKitStoryboard.storyboard");
+    let controls = [
+        include_str!("fixtures/AppKitControlsColorWell.xib"),
+        include_str!("fixtures/AppKitControlsComboBox.xib"),
+    ]
+    .map(|xml| {
+        let start = xml
+            .find("<customObject id=\"-3\" userLabel=\"Application\"/>")
+            .unwrap();
+        let trailing = &xml[start..];
+        let first = trailing.find("/>").unwrap() + 2;
+        let last = trailing.find("</objects>").unwrap();
+        &trailing[first..last]
+    });
+    let marker = r#"<view key="view" id="Viw-Ob-a01">"#;
+    let offset = source.find(marker).unwrap();
+    let end = offset + source[offset..].find("</view>").unwrap();
+    let input = format!(
+        "{}<subviews>{}{}</subviews>{}",
+        &source[..end],
+        controls[0],
+        controls[1],
+        &source[end..]
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("Controls.storyboard");
+    let output = tmp.path().join("Controls.storyboardc");
+    std::fs::write(&source, input).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
+        .args(["--platform", "macosx", "--compile"])
+        .arg(&output)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let bytes = std::fs::read(output.join("Viw-Ct-a01-view-Viw-Ob-a01.nib")).unwrap();
+    assert!(bytes.starts_with(b"NIBArchive"));
+    for field in [
+        b"NSColorWell".as_slice(),
+        b"NSComboTableView",
+        b"NS.dblval",
+        b"NSData",
+        b"acsp",
+    ] {
+        assert!(
+            bytes.windows(field.len()).any(|window| window == field),
+            "missing {:?}",
+            field
+        );
+    }
+}

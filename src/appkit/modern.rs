@@ -140,6 +140,20 @@ impl Encoder<'_> {
                     value: if *value { Field::Empty } else { Field::Flag },
                 }],
             ),
+            Value::Real(value) => (
+                "NSNumber",
+                vec![Attribute {
+                    key: self.key("NS.dblval"),
+                    value: Field::Double(*value),
+                }],
+            ),
+            Value::Data(bytes) => (
+                "NSData",
+                vec![Attribute {
+                    key: self.key("NS.bytes"),
+                    value: Field::Bytes(bytes.clone()),
+                }],
+            ),
             Value::Dictionary(values) => {
                 let class_id = values
                     .get("$class")

@@ -189,7 +189,7 @@ pub fn read(
 
 /// A colour in the calibrated RGB of macOS, which shows less than Display P3. `None` is for a
 /// space that is not known.
-fn calibrated(space: &str, rgb: [f64; 3], white: f64) -> Option<[f64; 3]> {
+pub(crate) fn calibrated(space: &str, rgb: [f64; 3], white: f64) -> Option<[f64; 3]> {
     let through = |curve: fn(f32) -> f32, matrix| {
         let light = multiply(matrix, rgb.map(|component| curve(component as f32)));
         light.map(|component| encode_calibrated(component).clamp(0.0, 1.0).into())
