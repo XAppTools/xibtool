@@ -119,8 +119,16 @@ fn appkit_named_and_standalone_storyboards_link() {
             vec!["PrimaryWindow", "Content", "MainMenu"],
         ),
         ("AppKitStandalone", Some("Standalone"), vec!["Standalone"]),
-        ("AppKitAnonymous", Some("NSViewController-Viw-Ct-a01"), vec!["NSViewController-Viw-Ct-a01"]),
-        ("AppKitNoInitial", None, vec!["PrimaryWindow", "Content", "MainMenu"]),
+        (
+            "AppKitAnonymous",
+            Some("NSViewController-Viw-Ct-a01"),
+            vec!["NSViewController-Viw-Ct-a01"],
+        ),
+        (
+            "AppKitNoInitial",
+            None,
+            vec!["PrimaryWindow", "Content", "MainMenu"],
+        ),
         (
             "AppKitMultiple",
             Some("PrimaryWindow"),
@@ -154,7 +162,9 @@ fn appkit_named_and_standalone_storyboards_link() {
         let index = plist::Value::from_file(output.join("Info.plist")).unwrap();
         let index = index.as_dictionary().unwrap();
         assert_eq!(
-            index.get("NSStoryboardDesignatedEntryPointIdentifier").and_then(plist::Value::as_string),
+            index
+                .get("NSStoryboardDesignatedEntryPointIdentifier")
+                .and_then(plist::Value::as_string),
             initial
         );
         let names = index["NSViewControllerIdentifiersToNibNames"]
@@ -195,18 +205,54 @@ fn appkit_storyboard_links_external_controller_references() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("ExternalReference.storyboardc");
     let target = temp.path().join("Standalone.storyboardc");
-    for (name, output) in [("AppKitExternalReference", &source), ("AppKitStandalone", &target)] {
-        let result = Command::new(env!("CARGO_BIN_EXE_xibtool")).args(["--platform", "macosx", "--minimum-deployment-target", "13.0", "--compile"])
-            .arg(output).arg(format!("tests/fixtures/{name}.storyboard")).output().unwrap();
-        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    for (name, output) in [
+        ("AppKitExternalReference", &source),
+        ("AppKitStandalone", &target),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
+            .args([
+                "--platform",
+                "macosx",
+                "--minimum-deployment-target",
+                "13.0",
+                "--compile",
+            ])
+            .arg(output)
+            .arg(format!("tests/fixtures/{name}.storyboard"))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
     }
     let output = temp.path().join("Linked");
-    let missing = Command::new(env!("CARGO_BIN_EXE_xibtool")).args(["--platform", "macosx", "--link"]).arg(&output).arg(&source).output().unwrap();
+    let missing = Command::new(env!("CARGO_BIN_EXE_xibtool"))
+        .args(["--platform", "macosx", "--link"])
+        .arg(&output)
+        .arg(&source)
+        .output()
+        .unwrap();
     assert!(!missing.status.success());
     assert!(!output.exists());
-    let result = Command::new(env!("CARGO_BIN_EXE_xibtool")).args(["--platform", "macosx", "--link"]).arg(&output).arg(&source).arg(&target).output().unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-    assert!(output.join("ExternalReference.storyboardc/NSViewController-Ref-Ctl-a01.nib").exists());
+    let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
+        .args(["--platform", "macosx", "--link"])
+        .arg(&output)
+        .arg(&source)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        output
+            .join("ExternalReference.storyboardc/NSViewController-Ref-Ctl-a01.nib")
+            .exists()
+    );
 }
 
 #[test]

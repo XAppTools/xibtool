@@ -70,9 +70,19 @@ The AppKit compiler writes a binary NSKeyedArchiver NIB for these objects:
   segmented controls with text labels, popup buttons with menus, combo
   boxes with string items, and color wells with explicit sRGB or named
   System colors.
-- Empty image and path controls with standard cell styles, visual effect
-  views, split views with default holding priorities, primary boxes,
-  top-tab views, and borderless scroll views with a vertical scroller.
+- Image controls with declared named resources and standard cell styles,
+  empty path controls, visual effect views, split views with default
+  holding priorities, primary boxes, top-tab views, and borderless
+  scroll views with a vertical scroller.
+- Vertical, leading-aligned stack views with fill distribution and default
+  child visibility and spacing priorities.
+- Cell-based table and outline views, table cell views, flow-layout
+  collection views and collection view items.
+- Text views with a single attributed text run and standard system colors
+  and fonts.
+- Window toolbars with regular custom items and flexible space items.
+- Safe-area guides, layout guide constraints, and accessibility
+  description connectors.
 - Custom NSView objects and runtime attributes with string or Boolean values.
 - Standalone NSWindowController template graphs. A window controller without
   a content view controller has the same Apple reference limitation:
@@ -112,11 +122,33 @@ cargo build --locked --offline
 sh tests/appkit-reference.sh target/debug/xibtool
 ```
 
+## macOS AppKit storyboards
+
+Compile source AppKit storyboards and link the flat compiled packages.
+
+```text
+xibtool --platform macosx --module Demo --minimum-deployment-target 13.0 --compile Main.storyboardc Main.storyboard
+xibtool --platform macosx --link Resources Main.storyboardc Details.storyboardc
+```
+
+The compiler emits modern NIBArchive scenes and an index for application
+menus, window controllers, standalone view controllers, tab and split
+controller relationships, named and initial controllers, and referenced
+storyboards. It also emits supported show, modal, sheet, popover and custom
+segue templates, button triggers, and controller-to-view outlets. The linker
+checks referenced packages and controller identifiers before publication.
+The private macOS comparison instantiates named and standalone controllers,
+performs a custom segue, checks the button trigger, connects a controller
+outlet, and loads an external controller with both Apple and local archives.
+Controller nesting and specialized presentation options require their own
+reference formats and runtime checks.
+
 Additional window position modes, controller relationships outside supported
-storyboards, other button and cell styles, image resources in image cells,
-non-sRGB custom colors, other split holding priorities, stack views, other scroll
-configurations, table and collection views, and layout guides require
-additional reference formats. Named fonts, nonempty placeholders, specialized
+storyboards, other button and cell styles, non-sRGB custom colors,
+nonstandard split holding priorities, additional stack distributions and
+alignments, horizontal or bordered scroll configurations, view-based table
+prototypes, other collection layouts, custom layout guides, and arbitrary
+attributed text runs require additional reference formats. Named fonts, nonempty placeholders, specialized
 binding controllers, nested binding options, and runtime attribute types
 beyond strings and Booleans remain unsupported. The compiler rejects unsupported objects and properties before
 publishing any output. Cocoa Touch compiler modes apply to iOS only.

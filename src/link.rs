@@ -60,11 +60,7 @@ fn read_package(src: &Path, destination: PathBuf) -> Result<Package> {
     let info = index.as_dictionary().context("Info.plist non valido")?;
     let mac = info.contains_key("NSStoryboardVersion");
     let (version, names_key, entry_key) = if mac {
-        (
-            "NSStoryboardVersion",
-            MAC_NAMES,
-            MAC_ENTRY,
-        )
+        ("NSStoryboardVersion", MAC_NAMES, MAC_ENTRY)
     } else {
         ("UIStoryboardVersion", NAMES, ENTRY)
     };
@@ -90,7 +86,10 @@ fn read_package(src: &Path, destination: PathBuf) -> Result<Package> {
         );
     }
     if mac {
-        let refs = info.get(MAC_REFS).map(|refs| refs.as_dictionary().context(MAC_REFS)).transpose()?;
+        let refs = info
+            .get(MAC_REFS)
+            .map(|refs| refs.as_dictionary().context(MAC_REFS))
+            .transpose()?;
         let uuids = info
             .get("NSViewControllerIdentifiersToUUIDs")
             .and_then(Value::as_dictionary)
@@ -113,7 +112,10 @@ fn read_package(src: &Path, destination: PathBuf) -> Result<Package> {
         }
         if let Some(refs) = refs {
             for id in refs.keys() {
-                ensure!(controllers.contains_key(id) && !uuids.contains_key(id), "Invalid AppKit storyboard reference: {id}");
+                ensure!(
+                    controllers.contains_key(id) && !uuids.contains_key(id),
+                    "Invalid AppKit storyboard reference: {id}"
+                );
             }
         }
     }
@@ -128,12 +130,29 @@ fn read_package(src: &Path, destination: PathBuf) -> Result<Package> {
 fn resolve(packages: &BTreeMap<(String, String), Package>) -> Result<()> {
     for ((locale, name), package) in packages {
         let info = package.index.as_dictionary().unwrap();
-        let (refs_key, storyboard_key, bundle_key, controller_key, entry_key, names_key) = if package.mac {
-            (MAC_REFS, "NSReferencedStoryboardName", "NSReferencedBundleIdentifier", "NSReferencedControllerIdentifier", MAC_ENTRY, MAC_NAMES)
-        } else {
-            (REFS, "UIReferencedStoryboardName", "UIReferencedBundleIdentifier", "UIReferencedControllerIdentifier", ENTRY, NAMES)
+        let (refs_key, storyboard_key, bundle_key, controller_key, entry_key, names_key) =
+            if package.mac {
+                (
+                    MAC_REFS,
+                    "NSReferencedStoryboardName",
+                    "NSReferencedBundleIdentifier",
+                    "NSReferencedControllerIdentifier",
+                    MAC_ENTRY,
+                    MAC_NAMES,
+                )
+            } else {
+                (
+                    REFS,
+                    "UIReferencedStoryboardName",
+                    "UIReferencedBundleIdentifier",
+                    "UIReferencedControllerIdentifier",
+                    ENTRY,
+                    NAMES,
+                )
+            };
+        let Some(refs) = info.get(refs_key) else {
+            continue;
         };
-        let Some(refs) = info.get(refs_key) else { continue };
         for (alias, reference) in refs.as_dictionary().context(refs_key)? {
             let reference = reference.as_dictionary().context(refs_key)?;
             let target = reference

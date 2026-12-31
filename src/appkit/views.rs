@@ -1156,7 +1156,7 @@ impl Archive {
         self.font_node(child(node, "font", "font"), size_class, alternate)
     }
 
-    fn font_node(
+    pub(super) fn font_node(
         &mut self,
         font: Option<Node<'_, '_>>,
         size_class: u64,
@@ -1290,7 +1290,12 @@ impl Archive {
         Ok(fields)
     }
 
-    fn named_color(&mut self, node: Node<'_, '_>, key: &str, default: &str) -> Result<Value> {
+    pub(super) fn named_color(
+        &mut self,
+        node: Node<'_, '_>,
+        key: &str,
+        default: &str,
+    ) -> Result<Value> {
         let color = child(node, "color", key);
         let name = color.and_then(|n| n.attribute("name")).unwrap_or(default);
         if let Some(node) = color {

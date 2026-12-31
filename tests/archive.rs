@@ -66,24 +66,119 @@ fn appkit_storyboard_generates_modern_scene_archives() {
     assert!(menu_graph.iter().any(|r| r.class == "NSMenu"));
 }
 #[test]
+fn appkit_storyboard_container_relationships_preserve_child_controllers() {
+    let temp = tempfile::tempdir().unwrap();
+    for (name, class, item_class) in [
+        ("TabController", "NSTabView", "NSTabViewItem"),
+        ("SplitController", "NSSplitView", "NSSplitViewItem"),
+        ("WindowTabController", "NSTabView", "NSTabViewItem"),
+        ("WindowSplitController", "NSSplitView", "NSSplitViewItem"),
+    ] {
+        let output = temp.path().join(format!("{name}.storyboardc"));
+        let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
+            .args([
+                "--platform",
+                "macosx",
+                "--minimum-deployment-target",
+                "13.0",
+                "--compile",
+            ])
+            .arg(&output)
+            .arg(format!("tests/fixtures/AppKit{name}.storyboard"))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let bytes = fs::read(output.join(if name.starts_with("Window") {
+            "NSWindowController-Win-Ct-a01.nib"
+        } else {
+            "Container.nib"
+        }))
+        .unwrap();
+        let graph = read(&bytes);
+        let controller = graph
+            .iter()
+            .find(|r| r.get("privateRelationshipSegueTrackingItems").is_some())
+            .unwrap();
+        assert_eq!(graph[controller.link(class)].class, class);
+        let items = &graph[controller.link("privateRelationshipSegueTrackingItems")];
+        let entries = items
+            .fields
+            .iter()
+            .filter(|(k, t, _)| *k == "UINibEncoderEmptyKey" && *t == 10)
+            .map(|(_, _, bytes)| u32::from_le_bytes((*bytes).try_into().unwrap()) as usize)
+            .collect::<Vec<_>>();
+        assert_eq!(entries.len(), 2);
+        for item in entries {
+            assert_eq!(graph[item].class, item_class);
+            let connector = graph
+                .iter()
+                .find(|r| r.class == "NSNibOutletConnector" && r.link("NSSource") == item)
+                .unwrap();
+            assert_eq!(
+                graph[connector.link("NSDestination")].class,
+                "NSClassSwapper"
+            );
+        }
+    }
+}
+
+#[test]
 fn appkit_storyboard_controller_outlets_use_upstream_placeholder() {
     let temp = tempfile::tempdir().unwrap();
     let output = temp.path().join("Outlets.storyboardc");
     let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
-        .args(["--platform", "macosx", "--minimum-deployment-target", "13.0", "--compile"])
-        .arg(&output).arg("tests/fixtures/AppKitControllerOutlets.storyboard").output().unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        .args([
+            "--platform",
+            "macosx",
+            "--minimum-deployment-target",
+            "13.0",
+            "--compile",
+        ])
+        .arg(&output)
+        .arg("tests/fixtures/AppKitControllerOutlets.storyboard")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
     let bytes = fs::read(output.join("Standalone.nib")).unwrap();
     let graph = read(&bytes);
-    let (index, controller) = graph.iter().enumerate().find(|(_, r)| r.class == "NSClassSwapper").unwrap();
+    let (index, controller) = graph
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.class == "NSClassSwapper")
+        .unwrap();
     let table = &graph[controller.link("NSExternalObjectsTableForViewLoading")];
-    let entries: Vec<_> = table.fields.iter().filter(|(k, t, _)| *k == "UINibEncoderEmptyKey" && *t == 10).map(|(_, _, bytes)| u32::from_le_bytes((*bytes).try_into().unwrap()) as usize).collect();
+    let entries: Vec<_> = table
+        .fields
+        .iter()
+        .filter(|(k, t, _)| *k == "UINibEncoderEmptyKey" && *t == 10)
+        .map(|(_, _, bytes)| u32::from_le_bytes((*bytes).try_into().unwrap()) as usize)
+        .collect();
     assert_eq!(entries[1], index);
-    assert_eq!(graph[entries[0]].get("NS.bytes"), Some(b"UpstreamPlaceholder-1".as_slice()));
+    assert_eq!(
+        graph[entries[0]].get("NS.bytes"),
+        Some(b"UpstreamPlaceholder-1".as_slice())
+    );
     let bytes = fs::read(output.join("Viw-Ct-a01-view-Viw-Ob-a01.nib")).unwrap();
     let view = read(&bytes);
-    let connector = view.iter().find(|r| r.class == "NSNibOutletConnector" && view[r.link("NSLabel")].get("NS.bytes") == Some(b"firstView".as_slice())).unwrap();
-    assert_eq!(view[connector.link("NSSource")].class, "NSNibExternalObjectPlaceholder");
+    let connector = view
+        .iter()
+        .find(|r| {
+            r.class == "NSNibOutletConnector"
+                && view[r.link("NSLabel")].get("NS.bytes") == Some(b"firstView".as_slice())
+        })
+        .unwrap();
+    assert_eq!(
+        view[connector.link("NSSource")].class,
+        "NSNibExternalObjectPlaceholder"
+    );
 }
 
 #[test]
@@ -100,29 +195,75 @@ fn appkit_storyboard_segue_templates_preserve_destinations_and_triggers() {
     ] {
         let output = temp.path().join(format!("{name}.storyboardc"));
         let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
-            .args(["--platform", "macosx", "--minimum-deployment-target", "13.0", "--compile"])
-            .arg(&output).arg(format!("tests/fixtures/AppKit{name}.storyboard"))
-            .output().unwrap();
-        assert!(result.status.success(), "{name}: {}", String::from_utf8_lossy(&result.stderr));
+            .args([
+                "--platform",
+                "macosx",
+                "--minimum-deployment-target",
+                "13.0",
+                "--compile",
+            ])
+            .arg(&output)
+            .arg(format!("tests/fixtures/AppKit{name}.storyboard"))
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
         let bytes = fs::read(output.join("Standalone.nib")).unwrap();
         let graph = read(&bytes);
         let template = graph.iter().find(|r| r.class == class).unwrap();
         let button = name == "ButtonSegue";
         let external = name == "ExternalReference";
-        assert_eq!(graph[template.link("NSIdentifier")].get("NS.bytes"), Some(if external { b"ToExternal".as_slice() } else { b"ToDetail".as_slice() }));
-        assert_eq!(graph[template.link("NSTrigger")].get("NS.bytes"), Some(if button { b"IBSegueTriggerAction".as_slice() } else { b"IBSegueTriggerManual".as_slice() }));
-        let destination = if external { "NSViewController-Ref-Ctl-a01" } else { "Detail" };
-        assert_eq!(graph[template.link("NSDestinationControllerIdentifier")].get("NS.bytes"), Some(destination.as_bytes()));
+        assert_eq!(
+            graph[template.link("NSIdentifier")].get("NS.bytes"),
+            Some(if external {
+                b"ToExternal".as_slice()
+            } else {
+                b"ToDetail".as_slice()
+            })
+        );
+        assert_eq!(
+            graph[template.link("NSTrigger")].get("NS.bytes"),
+            Some(if button {
+                b"IBSegueTriggerAction".as_slice()
+            } else {
+                b"IBSegueTriggerManual".as_slice()
+            })
+        );
+        let destination = if external {
+            "NSViewController-Ref-Ctl-a01"
+        } else {
+            "Detail"
+        };
+        assert_eq!(
+            graph[template.link("NSDestinationControllerIdentifier")].get("NS.bytes"),
+            Some(destination.as_bytes())
+        );
         if class == "NSStoryboardShowSegueTemplate" && !external {
             let index = plist::Value::from_file(output.join("Info.plist")).unwrap();
-            let expected = index.as_dictionary().unwrap()["NSViewControllerIdentifiersToUUIDs"].as_dictionary().unwrap()[destination].as_string().unwrap();
-            assert_eq!(graph[template.link("NSUniqueControllerIdentifier")].get("NS.bytes"), Some(expected.as_bytes()));
+            let expected = index.as_dictionary().unwrap()["NSViewControllerIdentifiersToUUIDs"]
+                .as_dictionary()
+                .unwrap()[destination]
+                .as_string()
+                .unwrap();
+            assert_eq!(
+                graph[template.link("NSUniqueControllerIdentifier")].get("NS.bytes"),
+                Some(expected.as_bytes())
+            );
         }
         if button {
             let bytes = fs::read(output.join("Viw-Ct-a01-view-Viw-Ob-a01.nib")).unwrap();
             let view = read(&bytes);
-            let connector = view.iter().find(|r| r.class == "NSNibControlConnector").unwrap();
-            assert_eq!(view[connector.link("NSLabel")].get("NS.bytes"), Some(b"perform:".as_slice()));
+            let connector = view
+                .iter()
+                .find(|r| r.class == "NSNibControlConnector")
+                .unwrap();
+            assert_eq!(
+                view[connector.link("NSLabel")].get("NS.bytes"),
+                Some(b"perform:".as_slice())
+            );
             assert_eq!(view[connector.link("NSSource")].class, "NSButton");
         }
     }

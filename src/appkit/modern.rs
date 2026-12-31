@@ -91,6 +91,30 @@ impl Encoder<'_> {
             Value::Integer(value) => {
                 integer(value.as_signed().context("AppKit integer exceeds i64")?)
             }
+            Value::Real(value)
+                if matches!(
+                    name,
+                    "NSInteritemSpacing"
+                        | "NSLineSpacing"
+                        | "NSOutlineViewIndentationPerLevelKey"
+                        | "NSStackViewVerticalClippingResistance"
+                        | "NSStackViewHorizontalClippingResistance"
+                        | "NSStackViewVerticalHugging"
+                        | "NSStackViewHorizontalHugging"
+                        | "NSStackViewSpacing"
+                        | "NSStackViewEdgeInsets.top"
+                        | "NSStackViewEdgeInsets.left"
+                        | "NSStackViewEdgeInsets.right"
+                        | "NSStackViewEdgeInsets.bottom"
+                ) =>
+            {
+                let number = *value as f32;
+                ensure!(
+                    number.is_finite(),
+                    "AppKit floating-point value exceeds f32 for {name}"
+                );
+                Field::Number(number)
+            }
             Value::Real(value) => Field::Double(*value),
             Value::String(value) => Field::Bytes(value.as_bytes().to_vec()),
             Value::Data(value) => Field::Bytes(value.clone()),
@@ -171,8 +195,6 @@ impl Encoder<'_> {
                 if class == "NSMutableString" {
                     let text = values
                         .get("NS.string")
-                        .and_then(Value::as_uid)
-                        .and_then(|uid| self.source.get(uid.get() as usize))
                         .and_then(Value::as_string)
                         .context("Invalid AppKit mutable string")?;
                     fields.push(Attribute {

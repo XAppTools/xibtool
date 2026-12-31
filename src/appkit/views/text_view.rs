@@ -130,7 +130,11 @@ impl Archive {
             fragment.children().filter(Node::is_element).count() == 2,
             "Unsupported extra AppKit text storage fragment feature"
         );
-        let color = self.named_color(attributes_node, "NSColor", "textColor")?;
+        let color = if child(attributes_node, "color", "NSColor").is_some() {
+            self.named_color(attributes_node, "NSColor", "textColor")?
+        } else {
+            self.named_color(node, "textColor", "textColor")?
+        };
         let font = self.font_node(child(attributes_node, "font", "NSFont"), 0, false)?;
         if let Some(style) = child(attributes_node, "paragraphStyle", "NSParagraphStyle") {
             attributes(
@@ -210,7 +214,7 @@ impl Archive {
             }
         }
         let background = self.named_color(node, "backgroundColor", "textBackgroundColor")?;
-        let _text_color = self.named_color(node, "textColor", "textColor")?;
+
         let selected_bg =
             self.named_color(node, "selectionBackground", "selectedTextBackgroundColor")?;
         let selected_text = self.named_color(node, "selectionText", "selectedTextColor")?;

@@ -158,10 +158,9 @@ impl Archive {
     }
 
     fn mutable_string(&mut self, value: &str) -> Value {
-        let value = self.string(value);
         reference(self.object(
             &["NSMutableString", "NSString", "NSObject"],
-            [("NS.string", value)],
+            [("NS.string", value.into())],
         ))
     }
     fn custom_resource(&mut self, name: &str) -> usize {

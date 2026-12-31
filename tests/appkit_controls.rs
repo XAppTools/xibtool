@@ -817,7 +817,7 @@ fn appkit_table_outline_toolbar_and_text_views_preserve_owner_relationships() {
         .as_dictionary()
         .unwrap();
     assert_eq!(
-        object(&table, &string["NS.string"]).as_string(),
+        string["NS.string"].as_string(),
         Some("Original fixture document.")
     );
 
