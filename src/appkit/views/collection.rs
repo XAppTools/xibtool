@@ -82,6 +82,30 @@ impl Archive {
             ("NSLineSpacing", Value::Real(line)),
             ("NSItemSize", size),
         ]);
+        if let Some(insets) = child(node, "edgeInsets", "sectionInset") {
+            attributes(insets, &["key", "top", "left", "bottom", "right"])?;
+            ensure!(
+                !insets.children().any(|n| n.is_element()),
+                "Unexpected nested section inset"
+            );
+            let value = self.object(
+                &["NSValue", "NSObject"],
+                [
+                    ("NS.special", 12u64.into()),
+                    ("NS.edgeval.top", Value::Real(numeric(insets, "top", 0.)?)),
+                    ("NS.edgeval.left", Value::Real(numeric(insets, "left", 0.)?)),
+                    (
+                        "NS.edgeval.bottom",
+                        Value::Real(numeric(insets, "bottom", 0.)?),
+                    ),
+                    (
+                        "NS.edgeval.right",
+                        Value::Real(numeric(insets, "right", 0.)?),
+                    ),
+                ],
+            );
+            fields.insert("NSSectionInset".into(), reference(value));
+        }
         match node.attribute("scrollDirection").unwrap_or("vertical") {
             "vertical" => (),
             "horizontal" => {

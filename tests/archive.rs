@@ -225,6 +225,51 @@ fn appkit_storyboard_controller_outlets_use_upstream_placeholder() {
 }
 
 #[test]
+fn appkit_button_segue_without_identifier_keeps_trigger() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("Button.storyboard");
+    let output = dir.path().join("Button.storyboardc");
+    fs::write(
+        &input,
+        include_str!("fixtures/AppKitButtonSegue.storyboard")
+            .replace(r#" identifier="ToDetail""#, "")
+            .replace(
+                r#"type="push""#,
+                r#"type="push" imageScaling="proportionallyDown""#,
+            ),
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_xibtool"))
+        .args(["--platform", "macosx", "--compile"])
+        .arg(&output)
+        .arg(input)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let bytes = fs::read(output.join("Viw-Ct-a01-view-Viw-Ob-a01.nib")).unwrap();
+    let view = read(&bytes);
+    let cell = view.iter().find(|r| r.class == "NSButtonCell").unwrap();
+    assert_eq!(cell.get("NSButtonFlags2").unwrap()[0], 129);
+    assert!(cell.get("NSAlternateImage").is_none());
+    let bytes = fs::read(output.join("Standalone.nib")).unwrap();
+    let graph = read(&bytes);
+    let template = graph
+        .iter()
+        .find(|r| r.class == "NSStoryboardShowSegueTemplate")
+        .unwrap();
+    assert!(
+        template
+            .fields
+            .iter()
+            .any(|(key, ty, _)| *key == "NSIdentifier" && *ty == 9)
+    );
+    assert_eq!(
+        graph[template.link("NSTrigger")].get("NS.bytes"),
+        Some(b"IBSegueTriggerAction".as_slice())
+    );
+}
+
+#[test]
 fn appkit_storyboard_segue_templates_preserve_destinations_and_triggers() {
     let temp = tempfile::tempdir().unwrap();
     for (name, class) in [
@@ -768,6 +813,81 @@ fn detached_panel_trait_candidates() {
 }
 
 #[test]
+fn simulator_keeps_content_guides_used_outside_the_effect() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Effect.xib");
+    let xml=include_str!("fixtures/Panel.xib").replacen("<document ",r#"<document toolsVersion="22505" "#,1).replace("</view>",r#"<subviews>
+      <visualEffectView id="effect">
+        <rect key="frame" x="0" y="0" width="100" height="100"/>
+        <view key="contentView" id="content">
+          <rect key="frame" x="0" y="0" width="100" height="100"/>
+          <viewLayoutGuide key="safeArea" id="inside"/>
+        </view>
+        <blurEffect style="light"/>
+      </visualEffectView>
+      <view id="sibling"><rect key="frame" x="1" y="1" width="10" height="10"/></view>
+    </subviews><constraints><constraint firstItem="sibling" firstAttribute="leading" secondItem="inside" secondAttribute="leading" id="edge"/></constraints></view>"#);
+    fs::write(&src, xml).unwrap();
+    let out = dir.path().join("Effect.nib");
+    compile_for(&src, &out, "26.0");
+    let bytes = fs::read(out).unwrap();
+    let objects = read(&bytes);
+    let content = objects
+        .iter()
+        .find(|r| r.class == "_UIVisualEffectContentView")
+        .unwrap();
+    let guide = objects
+        .iter()
+        .find(|r| r.class == "NSLayoutConstraint" && r.get("NSFirstAttribute") == Some(&[5]))
+        .unwrap()
+        .link("NSSecondItem");
+    assert_eq!(
+        objects[content.link("UIViewLayoutGuides")].link("UINibEncoderEmptyKey"),
+        guide
+    );
+}
+
+#[test]
+fn masked_parent_keeps_fixed_constraints_in_the_simulator() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Sizes.xib");
+    let xml = include_str!("fixtures/Panel.xib")
+        .replacen("<document ", r#"<document toolsVersion="22505" "#, 1)
+        .replace(
+            "</view>",
+            r#"<subviews><view id="child" translatesAutoresizingMaskIntoConstraints="NO">
+        <rect key="frame" x="0" y="0" width="70" height="80"/></view></subviews>
+        <constraints>
+        <constraint firstItem="child" firstAttribute="width" constant="70" id="width"/>
+        <constraint firstItem="child" firstAttribute="height" constant="80" id="height"/>
+        </constraints></view>"#,
+        );
+    for masked in [false, true] {
+        let document = if masked {
+            xml.replace("</constraints>",r#"</constraints><variation key="default"><mask key="constraints"><exclude reference="height"/></mask></variation>"#)
+        } else {
+            xml.clone()
+        };
+        fs::write(&src, document).unwrap();
+        let out = dir.path().join(format!("{masked}.nib"));
+        compile_for(&src, &out, "26.0");
+        let bytes = fs::read(out).unwrap();
+        let objects = read(&bytes);
+        let width = objects
+            .iter()
+            .find(|r| r.class == "NSLayoutConstraint" && r.get("NSFirstAttribute") == Some(&[7]))
+            .unwrap();
+        let child = &objects[width.link("NSFirstItem")];
+        assert_eq!(child.get("UIViewAutolayoutConstraints").is_none(), masked);
+        let parent = objects
+            .iter()
+            .find(|r| r.class == "UIView" && r.get("UISubviews").is_some())
+            .unwrap();
+        assert_eq!(parent.get("UIViewAutolayoutConstraints").is_some(), masked);
+    }
+}
+
+#[test]
 fn versioned_controls_and_menu_references() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("Controls.xib");
@@ -779,6 +899,9 @@ fn versioned_controls_and_menu_references() {
           <color key="tintColor" white="0.5" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
         </switch>
         <stepper id="step"><rect key="frame" x="10" y="45" width="140" height="32"/></stepper>
+        <datePicker id="calendar" style="inline" datePickerMode="date"><rect key="frame" x="0" y="0" width="240" height="80"/></datePicker>
+        <datePicker id="clock" style="inline" datePickerMode="time"><rect key="frame" x="0" y="0" width="390" height="180"/></datePicker>
+        <datePicker id="combined" style="inline" datePickerMode="dateAndTime"><rect key="frame" x="0" y="0" width="420" height="500"/></datePicker>
         <textField id="field" text="Demo"><rect key="frame" x="10" y="80" width="100" height="30"/></textField>
         <button id="options" buttonType="system" showsMenuAsPrimaryAction="YES" changesSelectionAsPrimaryAction="YES">
           <state key="normal" title="Order"/>
@@ -797,11 +920,25 @@ fn versioned_controls_and_menu_references() {
         let bytes = fs::read(out).unwrap();
         let objects = read(&bytes);
         let find = |name: &str| objects.iter().find(|r| r.class == name).unwrap();
-        let bounds = |name: &str| {
-            let rect = find(name).get("UIBounds").unwrap();
+        let size = |record: &Record| {
+            let rect = record.get("UIBounds").unwrap();
             let at = |i| f64::from_le_bytes(rect[i..i + 8].try_into().unwrap());
             (at(17), at(25))
         };
+        let bounds = |name: &str| size(find(name));
+        let dates = objects
+            .iter()
+            .filter(|r| r.class == "UIDatePicker")
+            .map(size)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            dates,
+            if simulator {
+                [(320., 325.), (390., 52.), (320., 367.)]
+            } else {
+                [(240., 80.), (390., 180.), (420., 500.)]
+            }
+        );
         assert_eq!(
             bounds("UISwitch"),
             if simulator {
@@ -881,6 +1018,9 @@ fn text_view_content_size_and_keyboard_order() {
           <string key="text">Demo</string>
           <fontDescription key="fontDescription" type="system" pointSize="14"/>
         </textView>
+        <textView id="wrapped" text="Hello world Hello world"><rect key="frame" x="0" y="0" width="92" height="80"/>
+          <fontDescription key="fontDescription" type="system" pointSize="14"/>
+        </textView>
         <textView id="styled" usesAttributedText="YES"><rect key="frame" x="0" y="0" width="160" height="80"/>
           <attributedString key="attributedText">
             <fragment content="Small"><attributes>
@@ -905,14 +1045,18 @@ fn text_view_content_size_and_keyboard_order() {
         let bytes = fs::read(out).unwrap();
         let objects = read(&bytes);
         let views: Vec<_> = objects.iter().filter(|o| o.class == "UITextView").collect();
-        assert_eq!(views.len(), 3);
+        assert_eq!(views.len(), 4);
         let reds: Vec<_> = objects
             .iter()
             .filter(|o| o.get("UIDynamicCatalogName").is_some())
             .map(|o| f32::from_le_bytes(o.get("UIRed").unwrap().try_into().unwrap()))
             .collect();
         assert_eq!(reds, [0.5, 0.75]);
-        for (view, expected) in views.iter().zip([(200., 57.), (180., 40.), (160., 40.)]) {
+        for (view, expected) in
+            views
+                .iter()
+                .zip([(200., 57.), (180., 40.), (92., 50.), (160., 40.)])
+        {
             let position = |name: &str| view.fields.iter().position(|f| f.0 == name).unwrap();
             assert_eq!(
                 position("UITextAllowsNumberPadPopover") < position("UITextHighlightAttributes"),

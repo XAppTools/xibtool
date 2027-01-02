@@ -182,9 +182,9 @@ pub(super) fn bar_frame(
     }
     let header = bar(table, "tableHeaderView").map_or(0.0, |header| {
         match super::picker::has_wheels(header) {
-            // Its own size comes after the footer has its place.
-            true => context.frames.document_frame_of(header).3,
-            false => context.frame_of(header).3,
+            // The simulator sizes the header before placing the footer.
+            true if !context.simulator_layout() => context.frames.document_frame_of(header).3,
+            _ => context.frame_of(header).3,
         }
     });
     // A grouped table starts with a gap if there is no header.
@@ -196,8 +196,8 @@ pub(super) fn bar_frame(
     if element.is_for("tableHeaderView") {
         let (.., table_width, _) = context.frame_of(table);
         let width = match super::picker::has_wheels(element) {
-            true => width,
-            false => table_width,
+            true if !context.simulator_layout() => width,
+            _ => table_width,
         };
         return Ok((0.0, gap, width, height));
     }

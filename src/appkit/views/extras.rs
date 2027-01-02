@@ -570,6 +570,8 @@ impl Archive {
                 "key",
                 "imageScaling",
                 "imageAlignment",
+                "alignment",
+                "refusesFirstResponder",
                 "imageFrameStyle",
                 "animates",
                 "image",
@@ -607,7 +609,12 @@ impl Archive {
         };
         let mut fields = dictionary([
             ("NSCellFlags", 0u64.into()),
-            ("NSCellFlags2", 0x1000_0000u64.into()),
+            (
+                "NSCellFlags2",
+                ((cell_alignment(node)? << 26)
+                    | (u64::from(boolean(node, "refusesFirstResponder", false)?) << 25))
+                    .into(),
+            ),
             ("NSControlView", reference(parent)),
             ("NSAlign", alignment.into()),
             ("NSScale", scale.into()),

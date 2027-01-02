@@ -33,7 +33,14 @@ fn array<'a>(table: &'a [Value], value: &Value) -> &'a [Value] {
 fn appkit_menu_archive_preserves_owner_actions_and_hierarchy() {
     let tmp = tempfile::tempdir().unwrap();
     let output = tmp.path().join("MainMenu.nib");
-    let input = Path::new("tests/fixtures/AppKitMainMenu.xib");
+    let file = tmp.path().join("MainMenu.xib");
+    let input = file.as_path();
+    let xml=include_str!("fixtures/AppKitMainMenu.xib").replace(r#"<menuItem title="Hide Others" keyEquivalent="h" id="hide">"#,
+        "<menuItem id=\"hide\"><string key=\"title\">\tHide Others</string><string key=\"keyEquivalent\">h</string>");
+    let xml=xml.replace(r#"<menuItem title="Demo" id="app">"#,r#"
+        <menuItem id="recentItem" title="Recent"><menu key="submenu" title="Recent" systemMenu="recentDocuments" id="recent"/></menuItem>
+        <menuItem id="fontItem" title="Font"><menu key="submenu" title="Font" systemMenu="font" id="font"/></menuItem><menuItem title="Demo" id="app">"#);
+    fs::write(input, xml).unwrap();
     let result = invoke(
         input,
         &[
@@ -90,6 +97,13 @@ fn appkit_menu_archive_preserves_owner_actions_and_hierarchy() {
         }
         let item = object(table, &conn["NSSource"]).as_dictionary().unwrap();
         assert_eq!(class(table, item), "NSMenuItem");
+        if i == 1 {
+            assert_eq!(
+                object(table, &item["NSTitle"]).as_string(),
+                Some("\tHide Others")
+            );
+            assert_eq!(object(table, &item["NSKeyEquiv"]).as_string(), Some("h"));
+        }
         assert_eq!(
             item["NSKeyEquivModMask"].as_unsigned_integer(),
             Some(if i == 1 { 1572864 } else { 1048576 })
@@ -121,6 +135,13 @@ fn appkit_menu_archive_preserves_owner_actions_and_hierarchy() {
         })
         .unwrap();
     assert_eq!(main.1, &root["NSRoot"]);
+    for name in ["_NSRecentDocumentsMenu", "_NSFontMenu"] {
+        assert!(table.iter().any(|v| {
+            v.as_dictionary()
+                .and_then(|d| d.get("NSName"))
+                .is_some_and(|id| object(table, id).as_string() == Some(name))
+        }));
+    }
     assert!(
         !invoke(input, &["--compile", output.to_str().unwrap()])
             .status

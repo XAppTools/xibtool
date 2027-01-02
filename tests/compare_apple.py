@@ -6,6 +6,7 @@ from pathlib import Path
 import plistlib
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
 
 
 def inventory(root):
@@ -19,6 +20,12 @@ def prepare(folder):
         if source.suffix not in (".xib", ".storyboard"):
             continue
         xml = source.read_text(encoding="utf-8")
+        # This comparison invokes ibtool for iPhone. AppKit has a separate capture.
+        if ET.fromstring(xml).get("type") in {
+            "com.apple.InterfaceBuilder3.Cocoa.XIB",
+            "com.apple.InterfaceBuilder3.Cocoa.Storyboard.XIB",
+        }:
+            continue
         header, body = xml.split(">", 1)
         for key, value in (("version", "3.0"), ("toolsVersion", "22505"),
                            ("propertyAccessControl", "none"), ("colorMatched", "YES")):

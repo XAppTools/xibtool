@@ -161,7 +161,7 @@ fn size_value(width: f64, height: f64) -> String {
     format!("{{{width}, {height}}}")
 }
 
-fn keyed_string(node: Node<'_, '_>, key: &str) -> Result<String> {
+pub(super) fn keyed_string(node: Node<'_, '_>, key: &str) -> Result<String> {
     if let Some(string) = child(node, "string", key) {
         attributes(string, &["key", "base64-UTF8"])?;
         ensure!(
@@ -211,6 +211,9 @@ impl Archive {
                 | ("window", "windowStyleMask", "styleMask")
                 | ("window", "windowPositionMask", "initialPositionMask")
                 | ("window", "value", "minSize" | "maxSize") => (),
+                (kind, "point", "canvasLocation") if is_view(kind) => {
+                    attributes(element, &["key", "x", "y"])?
+                }
                 (kind, "rect", "frame") | (kind, "autoresizingMask", "autoresizingMask")
                     if is_view(kind) =>
                 {
@@ -303,6 +306,7 @@ impl Archive {
                     self.allocate(element, index)?
                 }
                 ("collectionView", "color", "primaryBackgroundColor")
+                | ("collectionViewFlowLayout", "edgeInsets", "sectionInset")
                 | (
                     "collectionViewFlowLayout",
                     "size",
@@ -1441,14 +1445,18 @@ impl Archive {
                 "alignment",
                 "controlSize",
                 "borderStyle",
+                "imageScaling",
                 "inset",
                 "tag",
                 "keyEquivalent",
                 "enabled",
             ],
         )?;
+        let bevel = node.attribute("type") == Some("bevel")
+            && node.attribute("bezelStyle") == Some("regularSquare")
+            && node.attribute("imageScaling") == Some("proportionallyUpOrDown");
         ensure!(
-            node.attribute("type").is_none_or(|v| v == "push")
+            (bevel || node.attribute("type").is_none_or(|v| v == "push"))
                 && node.attribute("alignment").is_none_or(|v| v == "center")
                 && node.attribute("borderStyle").is_none_or(|v| v == "border"),
             "Only centered push-button cells with a border are supported"
@@ -1464,7 +1472,21 @@ impl Archive {
             "roundedDisclosure" => (14, 38),
             other => bail!("Unsupported AppKit push-button bezel style {other}"),
         };
-        if let Some(behavior) = child(node, "behavior", "behavior") {
+        if bevel {
+            let behavior =
+                child(node, "behavior", "behavior").context("Missing bevel button behavior")?;
+            attributes(
+                behavior,
+                &["key", "pushIn", "changeContents", "lightByContents"],
+            )?;
+            ensure!(
+                boolean(behavior, "pushIn", false)?
+                    && boolean(behavior, "changeContents", false)?
+                    && boolean(behavior, "lightByContents", false)?
+                    && !behavior.children().any(|n| n.is_element()),
+                "Unsupported bevel button behavior"
+            );
+        } else if let Some(behavior) = child(node, "behavior", "behavior") {
             attributes(
                 behavior,
                 &["key", "pushIn", "lightByBackground", "lightByGray"],
@@ -1497,12 +1519,18 @@ impl Archive {
         )? {
             cell_flags |= 1 << 29;
         }
-        let flags = (0x8682_0020u32 | (inset << 13)) as i32 as i64;
+        let (base, flags2) = match node.attribute("imageScaling") {
+            None => (0x8682_0020u32, flags2),
+            Some("proportionallyDown") => (0x8680_0000u32, flags2 | 0x80),
+            // Push in, change contents, highlight by contents and draw the border.
+            Some("proportionallyUpOrDown") if bevel => (0xc880_0000u32, flags2 | 0x40),
+            Some(other) => bail!("Unsupported AppKit button image scaling {other}"),
+        };
+        let flags = (base | (inset << 13)) as i32 as i64;
         let mut fields = dictionary([
             ("NSContents", contents),
             ("NSControlView", reference(parent)),
             ("NSSupport", font),
-            ("NSAlternateImage", alternate),
             ("NSAlternateContents", empty),
             ("NSKeyEquivalent", key),
             ("NSCellFlags", (cell_flags as i32 as i64).into()),
@@ -1514,6 +1542,9 @@ impl Archive {
             ("NSPeriodicDelay", 400u64.into()),
             ("NSPeriodicInterval", 75u64.into()),
         ]);
+        if node.attribute("imageScaling").is_none() {
+            fields.insert("NSAlternateImage".into(), alternate);
+        }
         if let Some(tag) = node.attribute("tag") {
             fields.insert("NSTag".into(), tag.parse::<i64>()?.into());
         }
@@ -1659,14 +1690,7 @@ impl Archive {
             "bezel" => flags |= 1 << 22,
             _ => bail!("Unsupported AppKit text field border"),
         }
-        let alignment = match node.attribute("alignment").unwrap_or("natural") {
-            "left" => 0u64,
-            "right" => 1,
-            "center" => 2,
-            "justified" => 3,
-            "natural" => 4,
-            _ => bail!("Unsupported AppKit text field alignment"),
-        };
+        let alignment = cell_alignment(node)?;
         let mode = match node.attribute("lineBreakMode").unwrap_or("wordWrapping") {
             "wordWrapping" => 0u64,
             "charWrapping" => 1,
@@ -1824,4 +1848,16 @@ impl Archive {
         }
         Ok(fields)
     }
+}
+
+fn cell_alignment(node: Node<'_, '_>) -> Result<u64> {
+    let alignment = match node.attribute("alignment").unwrap_or("natural") {
+        "left" => 0u64,
+        "right" => 1,
+        "center" => 2,
+        "justified" => 3,
+        "natural" => 4,
+        _ => bail!("Unsupported AppKit cell alignment"),
+    };
+    Ok(alignment)
 }

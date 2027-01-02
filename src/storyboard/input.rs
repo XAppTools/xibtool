@@ -281,17 +281,23 @@ pub(super) fn text_view(
     Ok(())
 }
 
-/// Simulator layout for system text with explicit line breaks.
-/// Wrapped text requires glyph advances. Leave its size to UIKit.
+mod metrics;
+
+/// Estimate the simulator text container with five points of padding per side.
 fn system_text_size(width: f64, size: f64, text: &str) -> Option<Value> {
     let mut lines = 0;
     for line in text.split('\n') {
-        if line.contains(['\t', '\r']) || line.encode_utf16().count() as f64 * size > width - 10.0 {
+        if line.contains(['\t', '\r']) {
             return None;
         }
-        lines += 1;
+        let available = width - 10.0;
+        lines += if line.encode_utf16().count() as f64 * size <= available {
+            1
+        } else {
+            metrics::lines(line, available, size)?
+        };
     }
-    Some(system_text_block(width, f64::from(lines) * size))
+    Some(system_text_block(width, lines as f64 * size))
 }
 
 fn system_text_block(width: f64, total_points: f64) -> Value {

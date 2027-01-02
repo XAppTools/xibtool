@@ -3,9 +3,9 @@
 .xactool-cache/
 /toolchain/swift/
 /toolchain/assetkit/xactool
-/toolchain/ibtool/xapp-ibtool
+/toolchain/xibtool/xibtool
 /toolchain/assetkit/LICENSE.*
-/toolchain/ibtool/LICENSE
+/toolchain/xibtool/LICENSE
 *.ipa
 *.pem
 *.mobileprovision

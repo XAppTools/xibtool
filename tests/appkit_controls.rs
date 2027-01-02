@@ -65,6 +65,32 @@ fn appkit_progress_preserves_observed_spinner_and_bar_fields() {
 }
 
 #[test]
+fn appkit_bevel_button_scales_and_highlights_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Bevel.xib");
+    std::fs::write(
+        &path,
+        include_str!("fixtures/AppKitExtendedButtonregularSquare.xib")
+            .replace(
+                r#"type="push""#,
+                r#"type="bevel" imageScaling="proportionallyUpOrDown""#,
+            )
+            .replace(
+                r#"lightByBackground="YES" lightByGray="YES""#,
+                r#"changeContents="YES" lightByContents="YES""#,
+            ),
+    )
+    .unwrap();
+    let table = compile_path(path.to_str().unwrap());
+    let cell = objects(&table, "NSButtonCell")[0];
+    assert_eq!(
+        cell["NSButtonFlags"].as_signed_integer(),
+        Some(0xc8804000u32 as i32 as i64)
+    );
+    assert_eq!(cell["NSButtonFlags2"].as_unsigned_integer(), Some(66));
+}
+
+#[test]
 fn appkit_choice_buttons_preserve_cell_image_and_state() {
     let table = compile("Buttons");
     let buttons = objects(&table, "NSButton");
@@ -241,6 +267,28 @@ fn appkit_secure_text_and_image_cell_subclasses_are_preserved() {
         .as_array()
         .unwrap();
     assert_eq!(types.len(), 8);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Image.xib");
+    std::fs::write(
+        &path,
+        include_str!("fixtures/AppKitControlsImage.xib")
+            .replace(
+                "</imageView>",
+                r#"<point key="canvasLocation" x="56" y="464"/></imageView>"#,
+            )
+            .replace(
+                "proportionallyDown",
+                r#"proportionallyUpOrDown" alignment="left" refusesFirstResponder="YES"#,
+            ),
+    )
+    .unwrap();
+    let table = compile_path(path.to_str().unwrap());
+    let cell = objects(&table, "NSImageCell")[0];
+    assert_eq!(cell["NSScale"].as_unsigned_integer(), Some(3));
+    assert_eq!(
+        cell["NSCellFlags2"].as_unsigned_integer(),
+        Some(0x0200_0000)
+    );
 }
 
 #[test]
@@ -773,6 +821,22 @@ fn appkit_stack_collection_and_layout_guides_keep_the_reference_graph() {
     assert_eq!(class(&table, layout), "NSCollectionViewFlowLayout");
     assert_eq!(layout["NSInteritemSpacing"].as_real(), Some(8.));
 
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Collection.xib");
+    std::fs::write(&path,include_str!("fixtures/AppKitControlsCollection.xib").replace("<size key=",r#"<edgeInsets key="sectionInset" left="10" top="12" right="14" bottom="16"/><size key="#)).unwrap();
+    let table = compile_path(path.to_str().unwrap());
+    let flow = objects(&table, "NSCollectionViewFlowLayout")[0];
+    let insets = object(&table, &flow["NSSectionInset"])
+        .as_dictionary()
+        .unwrap();
+    assert_eq!(class(&table, insets), "NSValue");
+    assert_eq!(insets["NS.special"].as_unsigned_integer(), Some(12));
+    for (side, expected) in [("left", 10.), ("top", 12.), ("right", 14.), ("bottom", 16.)] {
+        assert_eq!(
+            insets[&format!("NS.edgeval.{side}")].as_real(),
+            Some(expected)
+        );
+    }
     let table = compile("CollectionItem");
     let item = objects(&table, "NSCollectionViewItem")[0];
     assert_eq!(
@@ -976,6 +1040,27 @@ fn appkit_reference_variants_compile_and_preserve_extended_fields() {
 }
 #[test]
 fn appkit_bezel_scroll_view_preserves_two_scrollers_and_content_geometry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Autohide.xib");
+    let source = include_str!("fixtures/AppKitControlsScrollBoth.xib")
+        .replace(
+            r#"borderType="bezel" hasVerticalScroller="YES" hasHorizontalScroller="YES""#,
+            r#"autohidesScrollers="YES" usesPredominantAxisScrolling="NO""#,
+        )
+        .replace("<scroller ", r#"<scroller hidden="YES" "#)
+        .replace(r#"width="260" height="250""#, r#"width="178" height="98""#)
+        .replace(r#"width="165" height="85""#, r#"width="178" height="98""#);
+    std::fs::write(&path, source).unwrap();
+    let table = compile_path(path.to_str().unwrap());
+    assert_eq!(
+        objects(&table, "NSScrollView")[0]["NSsFlags"].as_unsigned_integer(),
+        Some(133682)
+    );
+    let clip = objects(&table, "NSClipView")[0];
+    assert_eq!(
+        object(&table, &clip["NSFrame"]).as_string(),
+        Some("{{1, 1}, {178, 98}}")
+    );
     let table = compile("ScrollBoth");
     let scroll = objects(&table, "NSScrollView")[0];
     assert_eq!(scroll["NSsFlags"].as_unsigned_integer(), Some(198898));
@@ -1006,6 +1091,61 @@ fn appkit_bezel_scroll_view_preserves_two_scrollers_and_content_geometry() {
     assert_eq!(horizontal["NSPercent"].as_real(), Some(161. / 260.));
     assert_eq!(vertical["NSPercent"].as_real(), Some(81. / 250.));
     assert!((vertical["NSCurValue"].as_real().unwrap() - 0.8875739644970414).abs() < 1e-12);
+}
+#[test]
+fn stack_distributions_and_flat_spacing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Stack.xib");
+    let source = include_str!("fixtures/AppKitExtendedStackEqual.xib");
+    let start = source.find("<subviews>").unwrap();
+    let end = source.find("</stackView>").unwrap();
+    std::fs::write(&path, format!("{}{}", &source[..start], &source[end..])).unwrap();
+    let table = compile_path(path.to_str().unwrap());
+    let container = objects(&table, "NSStackViewContainer")[0];
+    assert!(
+        object(&table, &container["NSStackViewContainerNonDroppedViews"])
+            .as_dictionary()
+            .unwrap()["NS.objects"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    for (orientation, alignment) in [("horizontal", "top"), ("vertical", "leading")] {
+        for (name, expected) in [
+            ("fillEqually", 1),
+            ("fillProportionally", 2),
+            ("equalSpacing", 3),
+            ("equalCentering", 4),
+        ] {
+            std::fs::write(
+                &path,
+                source
+                    .replace("horizontal", orientation)
+                    .replace("alignment=\"top\"", &format!("alignment=\"{alignment}\""))
+                    .replace("fillEqually", name)
+                    .replace("3.4028234663852886e+38", "18"),
+            )
+            .unwrap();
+            let table = compile_path(path.to_str().unwrap());
+            let stack = objects(&table, "NSStackView")[0];
+            assert_eq!(
+                stack["NSStackViewOrientation"].as_unsigned_integer(),
+                Some(u64::from(orientation == "vertical"))
+            );
+            assert_eq!(
+                stack["NSStackViewdistribution"].as_unsigned_integer(),
+                Some(expected)
+            );
+            let container = objects(&table, "NSStackViewContainer")[0];
+            assert_eq!(
+                container["NSStackViewContainerViewToCustomAfterSpaceMap"]
+                    .as_uid()
+                    .unwrap()
+                    .get(),
+                0
+            );
+        }
+    }
 }
 #[test]
 fn appkit_extended_reference_cases_compile_and_keep_runtime_fields() {

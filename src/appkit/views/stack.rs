@@ -27,7 +27,10 @@ impl Archive {
         let horizontal = node.attribute("orientation") == Some("horizontal");
         let distribution = match node.attribute("distribution").unwrap_or("fill") {
             "fill" => 0u64,
-            "fillEqually" if horizontal => 1,
+            "fillEqually" => 1,
+            "fillProportionally" => 2,
+            "equalSpacing" => 3,
+            "equalCentering" => 4,
             other => bail!("Unsupported AppKit stack view distribution {other}"),
         };
         let (alignment, secondary) = match (vertical, node.attribute("alignment")) {
@@ -36,15 +39,14 @@ impl Archive {
             (false, Some("centerY")) if horizontal => (10, 3),
             _ => bail!("Unsupported AppKit stack view orientation or alignment"),
         };
-        let group = children(node, "subviews")
-            .next()
-            .context("Missing AppKit stack view subviews")?;
-        let ids: Vec<_> = group
-            .children()
+        let arranged: Vec<_> = children(node, "subviews")
+            .flat_map(|group| group.children())
             .filter(Node::is_element)
+            .collect();
+        let ids: Vec<_> = arranged
+            .iter()
             .map(|child| self.ids[child.attribute("id").unwrap()])
             .collect();
-        ensure!(!ids.is_empty(), "Empty AppKit stack view");
         let mut visibility = Vec::new();
         for (group, element, expected) in [
             ("visibilityPriorities", "integer", 1000.),
@@ -72,9 +74,10 @@ impl Archive {
                         );
                         visibility.push(value);
                     } else {
+                        // ibtool decodes flat stack customSpacing arrays with the default after-space map.
                         ensure!(
-                            value == expected,
-                            "Custom AppKit stack spacing is unsupported"
+                            value.is_finite() && value.abs() <= expected,
+                            "Invalid AppKit stack spacing"
                         );
                     }
                 }
@@ -84,8 +87,8 @@ impl Archive {
         // A top-level vertical stack of two otherwise unconstrained plain views
         // is anchored by the trailing arranged view in the Apple archive.
         // Both captured children share the first view origin relative to that frame.
-        let arranged: Vec<_> = group.children().filter(Node::is_element).collect();
         if vertical
+            && distribution == 0
             && node
                 .parent()
                 .is_some_and(|parent| parent.has_tag_name("objects"))

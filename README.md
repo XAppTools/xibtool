@@ -53,14 +53,17 @@ The AppKit compiler writes a binary NSKeyedArchiver NIB for these objects:
 
 - File's Owner, First Responder and Application placeholders.
 - Custom objects and their outlet and action connections.
-- Main, Apple, Services, Window and Help menus, nested menus, separators,
+- Main, Apple, Services, Window, Help, Font and Recent Documents menus,
+  nested menus, separators, keyed titles,
   keyboard equivalents and modifier masks.
 - Menu title localization, imported translations and companion strings.
 - NSWindow and NSPanel templates with content views, window styles,
   visibility, all four position struts, custom classes, animation behavior,
   subtitles, identifiers and frame autosave names.
 - NSView, centered push buttons with supported bezel styles, regular-square
-  checkboxes, radio buttons, toggle buttons, and their cells.
+  checkboxes, radio buttons, toggle buttons, and their cells. Push buttons
+  accept proportionallyDown image scaling. Regular-square bevel buttons can
+  scale images up or down and highlight their contents.
 - Text fields with text, placeholders, editability, named fonts and the system,
   smallSystem, miniSystem, systemBold, label, menu, message and titleBar fonts.
   Control colors can use the supported explicit color spaces and System names.
@@ -74,21 +77,24 @@ The AppKit compiler writes a binary NSKeyedArchiver NIB for these objects:
   segmented controls with text labels, popup buttons with menus, combo
   boxes with string items, and color wells with explicit sRGB, Display P3,
   grayscale or named System colors.
-- Image controls with declared named resources and standard cell styles,
+- Image controls with declared named resources, standard cell styles,
+  alignment and first responder settings,
   empty path controls, visual effect views, split views with holding priorities,
   primary boxes, top-, bottom- and side-tab views, and tab views without visible tabs.
 - Borderless, line-border and bezel scroll views with supported horizontal,
   vertical, both or absent scrollers at their reference initial positions.
-- Vertical leading-aligned stack views with fill distribution, and
-  horizontal top- or center-aligned stack views with fill or equal-fill
-  distribution. Standard visibility priorities and explicit per-view visibility
-  priorities are supported.
+  Scrollers can hide automatically.
+- Empty stacks, vertical leading-aligned stacks and horizontal top- or center-aligned
+  stacks support fill, equal fill,
+  proportional fill, equal spacing or equal centering. Standard and explicit
+  per-view visibility priorities are supported. Flat stacks accept custom
+  spacing arrays and retain the default spacing map observed in Apple NIBs.
 - Cell-based table and outline views, table cell views, and multicolumn
   view-based table and outline views with reusable cell prototypes. Each reusable
   cell has
   an embedded modern NIBArchive.
 - Flow-layout collection views with horizontal or vertical scrolling,
-  supplementary view sizes, selection settings and collection view items.
+  section insets, supplementary view sizes, selection settings and collection view items.
 - Text views with attributed text runs, supported fonts and colors, center or
   left paragraph alignment, underline, strikethrough and kerning.
 - Window toolbars with regular custom items and flexible space items.
@@ -157,7 +163,7 @@ The compiler emits modern NIBArchive scenes and an index for application
 menus, window controllers, standalone view controllers, tab and split
 controller relationships, named and initial controllers, and referenced
 storyboards. It also emits supported show, modal, sheet, popover and custom
-segue templates, button triggers, and controller-to-view outlets. The linker
+segue templates with optional identifiers, button triggers, and controller-to-view outlets. The linker
 checks referenced packages and controller identifiers before publication.
 The private macOS comparison instantiates named and standalone controllers,
 performs a custom segue, checks the button trigger, connects a controller
@@ -172,7 +178,7 @@ reference formats. Left and right tab view content insets follow Apple reference
 Author the side-tab frame at a sufficient size for its labels. Automatic
 enlargement of undersized side tabs depends on Apple font metrics and is
 unavailable. Scroll content offsets outside the supported initial
-positions, additional stack distributions, custom stack spacing, other
+positions, custom stack spacing, other
 collection layouts, custom runtime layout guides,
 specialized binding controllers and additional text and runtime attribute types
 remain unsupported. Some Apple inputs silently discard properties. The compiler
@@ -255,8 +261,7 @@ Run `cargo test --locked --offline` from the crate directory. The tests compare 
 NIB tables independently. They follow object references and view links.
 
 The archive tests check controller guide attachments and constraint order.
-See the [reference comparison](https://github.com/XAppTools/XAppStudio/blob/main/docs/ios-resource-compilers.md#reference-comparison)
-for nested cell archives, key ordering and remaining trait set differences.
+See [measured compatibility](#measured-compatibility) for the remaining archive differences.
 
 ### Compare Apple output
 
@@ -297,7 +302,7 @@ resources, replace the compiler argument with `--resources DIRECTORY`.
 ### Measured compatibility
 
 With Xcode 26.6 (17F113) and 27.1 (27A9275), the seven local documents
-produced 17 identical files per target. The comparison adds missing
+produced 17 identical files per target. The iPhone comparison selects the Cocoa Touch fixtures. It adds missing
 document metadata, dependencies and first responders to copies of the
 inputs before it runs either compiler. On iOS 26.5 and 27.1, UIKit loaded
 fresh Apple builds and captured copies of Panel, Adaptive and Launch.
@@ -317,14 +322,21 @@ python3 -B tests/compare_corpus.py target/corpus26 --compiler target/debug/xibto
 
 | Target | Identical files | Different NIBs | Equal plists with different bytes | Local only |
 | --- | ---: | ---: | ---: | ---: |
-| 26.0 | 381 / 399 | 18 | 0 | 3 |
+| 26.0 | 390 / 399 | 9 | 0 | 3 |
 | 27.0 | 398 / 402 | 4 | 0 | 0 |
 
-On each target, 20 of the 22 XIB files matched. Storyboard bundles
-matched in 361 of 377 files on target 26 and 378 of 380 on target 27.
+Of 22 XIB files, 21 matched on target 26 and 20 matched on target 27.
+Storyboard bundles matched in 369 of 377 files on target 26 and 378 of
+380 on target 27. The simulator encoder keeps a content guide referenced
+from outside a visual effect. It omits unused guides on legacy collection
+cell content views.
 The simulator encoder shares font descriptors between list cells.
 It adjusts directional margins for indentation and reserves space for
-accessories. The buttons and both table row scenes now match target 26.
+accessories. The buttons and both table row scenes match target 26.
+The simulator encoder sizes inline calendar and time controls separately.
+It uses the table width for wheel picker headers and preserves refresh
+title styles per fragment. It installs fixed child sizes before local
+constraints and keeps masked constraints on their parent.
 
 In simulator mode, segmented controls store their segments in nested
 views in document order. Toolchain mode places the selected segment last
@@ -333,12 +345,20 @@ in the drawing order. Both modes keep the logical segment order.
 Both strict comparisons fail. Xcode 26.6 reported an internal error for
 Missing.storyboard. The local compiler produced three files for it.
 All 47 reference indexes on 26 and 48 on 27 match byte for byte.
-On 26, differences remain in control layout, colors, fonts, cells,
-constraints and trait storage. The simulator layout estimates system
-text sizes for explicit lines. It does not measure glyphs for wrapping.
-On 27, SizeClasses.xib, SizeClasses.storyboard and Variations.storyboard
-have different NSSet member order. Colours.xib shares an NSShadow that
-Xcode encodes twice. The comparison counts each difference as a failure.
+On both targets, three NIBs differ only in the order of NSSet members.
+They come from SizeClasses.xib, SizeClasses.storyboard and Variations.storyboard.
+The strict comparison counts these differences as failures.
+
+On target 26, six more NIBs differ in their decoded properties. Check the
+Colours storyboard, both affected Fonts scenes, Text, Translations and Versions.
+On target 27, Colours.nib differs in the NSShadowVert and NSShadowColor
+entries. Compare the rendered scenes in UIKit before relying on these values.
+
+The simulator layout estimates system text sizes for explicit lines.
+It estimates wrapping for plain printable
+ASCII text at integer system font sizes from 8 to 17 points. It uses
+measured advances and pair spacing. UIKit handles long unbroken words,
+other scripts and text that needs more complex layout.
 
 ## License notice
 

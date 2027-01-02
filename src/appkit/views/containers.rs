@@ -170,11 +170,38 @@ impl Archive {
     ) -> Result<Dictionary> {
         view_attributes(
             node,
-            &["borderType", "hasVerticalScroller", "hasHorizontalScroller"],
+            &[
+                "borderType",
+                "hasVerticalScroller",
+                "hasHorizontalScroller",
+                "autohidesScrollers",
+                "usesPredominantAxisScrolling",
+                "horizontalLineScroll",
+                "horizontalPageScroll",
+                "verticalLineScroll",
+                "verticalPageScroll",
+            ],
         )?;
-        let has_horizontal = boolean(node, "hasHorizontalScroller", false)?;
+        for key in [
+            "horizontalLineScroll",
+            "horizontalPageScroll",
+            "verticalLineScroll",
+            "verticalPageScroll",
+        ] {
+            ensure!(
+                numeric(node, key, 10.)? == 10.,
+                "Unsupported nondefault scroll increment {key}"
+            );
+        }
+        let autohide = boolean(node, "autohidesScrollers", false)?;
+        let axis = boolean(node, "usesPredominantAxisScrolling", true)?;
+        let has_horizontal = boolean(
+            node,
+            "hasHorizontalScroller",
+            child(node, "scroller", "horizontalScroller").is_some(),
+        )?;
         let has_vertical = boolean(node, "hasVerticalScroller", true)?;
-        let border_style = match node.attribute("borderType").unwrap_or("none") {
+        let border_style = match node.attribute("borderType").unwrap_or("bezel") {
             "none" => 0u64,
             "line" => 1,
             "bezel" => 2,
@@ -205,11 +232,22 @@ impl Archive {
             rect(child(document, "rect", "frame").context("Missing AppKit document frame")?)?;
         // A bordered horizontal-only scroll view uses the captured overlay
         // geometry. Other enabled scrollers occupy seventeen points.
+        let hidden_h = autohide
+            && horizontal
+                .map(|s| boolean(s, "hidden", false))
+                .transpose()?
+                .unwrap_or(false);
+        let hidden_v = autohide
+            && vertical
+                .map(|s| boolean(s, "hidden", false))
+                .transpose()?
+                .unwrap_or(false);
         let overlay_horizontal = border != 0. && has_horizontal && !has_vertical;
-        let width = (frame[2] - 2. * border - if has_vertical { 17. } else { 0. }).max(0.);
+        let width =
+            (frame[2] - 2. * border - if has_vertical && !hidden_v { 17. } else { 0. }).max(0.);
         let height = (frame[3]
             - 2. * border
-            - if has_horizontal && !overlay_horizontal {
+            - if has_horizontal && !hidden_h && !overlay_horizontal {
                 17.
             } else {
                 0.
@@ -218,7 +256,8 @@ impl Archive {
         self.update_view_frame(clip_id, [border, border, width, height]);
         if border != 0. || has_horizontal {
             ensure!(
-                clip_frame[..2] == [0., 0.] && document_frame[..2] == [0., 0.],
+                (clip_frame[..2] == [0., 0.] || clip_frame[..2] == [border, border])
+                    && document_frame[..2] == [0., 0.],
                 "Unsupported AppKit scroll content origin"
             );
             document_frame[1] += height - clip_frame[3];
@@ -241,30 +280,37 @@ impl Archive {
                 child(horizontal, "rect", "frame")
                     .context("Missing AppKit horizontal scroller frame")?,
             )?;
-            bounds_y = original[3];
-            let bounds = self.string(&rect_value([0., bounds_y, width, height]));
-            self.objects[clip_id]
-                .as_dictionary_mut()
-                .unwrap()
-                .insert("NSBounds".into(), bounds);
-            self.update_view_frame(
-                id,
-                [
-                    border + 7.5,
-                    (frame[3] - border - 17.).max(0.),
-                    (width - if has_vertical { 7.5 } else { 15. }).max(0.),
-                    17.,
-                ],
-            );
-            let scroller = self.objects[id].as_dictionary_mut().unwrap();
-            let percent = if document_frame[2] == 0. {
-                1.
+            if hidden_h {
+                self.objects[id]
+                    .as_dictionary_mut()
+                    .unwrap()
+                    .remove("NSPercent");
             } else {
-                (width / document_frame[2]).min(1.)
-            };
-            scroller.insert("NSPercent".into(), Value::Real(percent));
-            if overlay_horizontal {
-                scroller.insert("NSViewIsLayerTreeHost".into(), true.into());
+                bounds_y = original[3];
+                let bounds = self.string(&rect_value([0., bounds_y, width, height]));
+                self.objects[clip_id]
+                    .as_dictionary_mut()
+                    .unwrap()
+                    .insert("NSBounds".into(), bounds);
+                self.update_view_frame(
+                    id,
+                    [
+                        border + 7.5,
+                        (frame[3] - border - 17.).max(0.),
+                        (width - if has_vertical { 7.5 } else { 15. }).max(0.),
+                        17.,
+                    ],
+                );
+                let scroller = self.objects[id].as_dictionary_mut().unwrap();
+                let percent = if document_frame[2] == 0. {
+                    1.
+                } else {
+                    (width / document_frame[2]).min(1.)
+                };
+                scroller.insert("NSPercent".into(), Value::Real(percent));
+                if overlay_horizontal {
+                    scroller.insert("NSViewIsLayerTreeHost".into(), true.into());
+                }
             }
             fields.insert("NSHScroller".into(), reference(id));
             subviews.push(id);
@@ -282,30 +328,37 @@ impl Archive {
             }
             self.populate(vertical, index, options)?;
             let id = self.ids[vertical.attribute("id").unwrap()];
-            self.update_view_frame(
-                id,
-                [
-                    border + width,
-                    border,
-                    17.,
-                    (height - if has_horizontal { 0. } else { 7.5 }).max(0.),
-                ],
-            );
-            if border != 0. || has_horizontal {
-                let scroller = self.objects[id].as_dictionary_mut().unwrap();
-                let percent = if document_frame[3] == 0. {
-                    1.
-                } else {
-                    (height / document_frame[3]).min(1.)
-                };
-                let value = if document_frame[3] > height {
-                    (1. - (bounds_y - document_frame[1]) / (document_frame[3] - height))
-                        .clamp(0., 1.)
-                } else {
-                    1.
-                };
-                scroller.insert("NSPercent".into(), Value::Real(percent));
-                scroller.insert("NSCurValue".into(), Value::Real(value));
+            if hidden_v {
+                self.objects[id]
+                    .as_dictionary_mut()
+                    .unwrap()
+                    .remove("NSPercent");
+            } else {
+                self.update_view_frame(
+                    id,
+                    [
+                        border + width,
+                        border,
+                        17.,
+                        (height - if has_horizontal { 0. } else { 7.5 }).max(0.),
+                    ],
+                );
+                if border != 0. || has_horizontal {
+                    let scroller = self.objects[id].as_dictionary_mut().unwrap();
+                    let percent = if document_frame[3] == 0. {
+                        1.
+                    } else {
+                        (height / document_frame[3]).min(1.)
+                    };
+                    let value = if document_frame[3] > height {
+                        (1. - (bounds_y - document_frame[1]) / (document_frame[3] - height))
+                            .clamp(0., 1.)
+                    } else {
+                        1.
+                    };
+                    scroller.insert("NSPercent".into(), Value::Real(percent));
+                    scroller.insert("NSCurValue".into(), Value::Real(value));
+                }
             }
             fields.insert("NSVScroller".into(), reference(id));
             subviews.push(id);
@@ -315,10 +368,14 @@ impl Archive {
         fields.insert("NSContentView".into(), reference(clip_id));
         fields.insert(
             "NSsFlags".into(),
-            (198656u64
+            (133120u64
+                + 65536 * u64::from(axis)
+                + 512 * u64::from(autohide)
                 + border_style
-                + 80 * u64::from(has_vertical)
-                + 160 * u64::from(has_horizontal))
+                + 16 * u64::from(has_vertical)
+                + 64 * u64::from(has_vertical && !hidden_v)
+                + 32 * u64::from(has_horizontal)
+                + 128 * u64::from(has_horizontal && !hidden_h))
             .into(),
         );
         fields.insert("NSMinMagnification".into(), Value::Real(0.25));

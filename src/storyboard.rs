@@ -136,6 +136,12 @@ enum Encoding {
     Simulator,
 }
 
+impl Encoding {
+    fn simulator_layout(self) -> bool {
+        matches!(self, Self::Simulator | Self::Hybrid)
+    }
+}
+
 impl Options<'_> {
     fn encoding(&self, document: &Element) -> Encoding {
         match self.mode {
@@ -244,7 +250,7 @@ impl<'a> Context<'a> {
     }
 
     fn simulator_layout(&self) -> bool {
-        matches!(self.encoding, Encoding::Simulator | Encoding::Hybrid)
+        self.encoding.simulator_layout()
     }
 
     fn translated<'t>(
@@ -1014,7 +1020,12 @@ pub fn warnings(document: &Element, options: Options) -> Vec<String> {
         plug_in: PlugIn::of(document),
         is_xib: document.child("scenes").is_none(),
     };
-    text::left_out(document, source, &mut warnings);
+    text::left_out(
+        document,
+        source,
+        options.encoding(document).simulator_layout(),
+        &mut warnings,
+    );
     menu::left_out(document, &mut warnings);
     bar_items::left_out(document, &mut warnings);
     gesture::left_out(document, &mut warnings);

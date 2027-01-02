@@ -359,8 +359,11 @@ impl AttributedText<'_> {
         self.styled(graph, text, None, false)
     }
 
-    /// The text of a refresh control, which has its first paragraph style for all of it.
+    /// Only the toolchain encoder propagates the first style to every refresh title run.
     pub(super) fn refresh_object(&self, graph: &mut Graph) -> Result<usize, String> {
+        if graph.context.simulator_layout() {
+            return self.object(graph);
+        }
         let mut styles = self.runs.iter().map(|run| (run, run.paragraph));
         let Some((first, Some(style))) = styles.find(|(_, style)| style.is_some()) else {
             return self.object(graph);
@@ -638,7 +641,12 @@ pub(super) fn has_attributed(element: &Element, source: Source) -> bool {
 
 /// What the attributed text of a document says that its nib does not hold. `ibtool` leaves
 /// it out too, and says nothing.
-pub(super) fn left_out(element: &Element, source: Source, warnings: &mut Vec<String>) {
+pub(super) fn left_out(
+    element: &Element,
+    source: Source,
+    simulator: bool,
+    warnings: &mut Vec<String>,
+) {
     let text = keyed(element, "attributedString", "attributedText");
     if matches!(element.name.as_str(), "label" | "textField" | "textView")
         && takes_attributed(element, source)
@@ -661,10 +669,11 @@ pub(super) fn left_out(element: &Element, source: Source, warnings: &mut Vec<Str
     }
     for child in &element.children {
         if child.name == "attributedString" && !child.is_for("userComments") {
-            let has_one_style = matches!(element.name.as_str(), "label" | "refreshControl");
+            let has_one_style =
+                element.name == "label" || (!simulator && element.name == "refreshControl");
             warnings.extend(lost_attributes(child, has_one_style));
         }
-        left_out(child, source, warnings);
+        left_out(child, source, simulator, warnings);
     }
 }
 

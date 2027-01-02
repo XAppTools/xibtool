@@ -252,7 +252,14 @@ impl Archive {
         let mut groups = std::collections::BTreeSet::new();
         for child in node.children().filter(Node::is_element) {
             ensure!(
-                groups.insert(child.tag_name().name()),
+                groups.insert((
+                    child.tag_name().name(),
+                    if child.has_tag_name("string") {
+                        child.attribute("key")
+                    } else {
+                        None
+                    }
+                )),
                 "Duplicate AppKit feature <{}> in <{kind}> id={id}",
                 child.tag_name().name()
             );
@@ -270,6 +277,11 @@ impl Archive {
                 }
                 ("menuItem", "menu") if child.attribute("key") == Some("submenu") => {
                     self.allocate(child, index)?
+                }
+                ("menuItem", "string")
+                    if matches!(child.attribute("key"), Some("title" | "keyEquivalent")) =>
+                {
+                    ()
                 }
                 (_, "connections") | ("menuItem", "modifierMask") => (),
                 _ => bail!(
@@ -360,6 +372,8 @@ impl Archive {
                         "services" => "_NSServicesMenu",
                         "window" => "_NSWindowsMenu",
                         "help" => "_NSHelpMenu",
+                        "font" => "_NSFontMenu",
+                        "recentDocuments" => "_NSRecentDocumentsMenu",
                         _ => bail!("Unsupported AppKit system menu {system} in {id}"),
                     };
                     fields.insert("NSName".into(), self.string(name));
@@ -419,10 +433,14 @@ impl Archive {
                     );
                 }
                 fields.insert("NSMenu".into(), reference(parent));
-                fields.insert("NSTitle".into(), self.title(node, options));
+                let title = views::keyed_string(node, "title")?;
+                fields.insert(
+                    "NSTitle".into(),
+                    self.localizable(node, "title", &title, options),
+                );
                 fields.insert(
                     "NSKeyEquiv".into(),
-                    self.string(node.attribute("keyEquivalent").unwrap_or("")),
+                    self.string(&views::keyed_string(node, "keyEquivalent")?),
                 );
                 fields.insert("NSMnemonicLoc".into(), (i32::MAX as i64).into());
                 fields.insert("NSOnImage".into(), reference(self.on_image));

@@ -487,6 +487,13 @@ pub(super) fn view_attributes(
         match element.name.as_str() {
             "switch" => (63.0, 28.0),
             "stepper" => (94.0, 32.0),
+            // Inline calendars have a fixed footprint. A time-only control keeps its width.
+            "datePicker" if is("style", "inline") => match element.attribute("datePickerMode") {
+                Some("date") => (320.0, 325.0),
+                Some("time") => (width, 52.0),
+                Some("dateAndTime") | None => (320.0, 367.0),
+                _ => (width, height),
+            },
             "progressView" if is("progressViewStyle", "bar") => (width, 3.0),
             "progressView" => (width, 4.0),
             "searchBar"
@@ -666,21 +673,31 @@ pub(super) fn view_attributes(
     if graph.context.simulator_layout() {
         // The simulator installs fixed sizes on the child, while the parent
         // still lists them in its object and trait tables.
-        let mut moved = BTreeSet::new();
-        for (spec, &index) in constraints(element).zip(&held) {
-            if spec.attribute("secondItem").is_none()
-                && matches!(spec.attribute("firstAttribute"), Some("width" | "height"))
-                && let Some(child) = spec.attribute("firstItem").and_then(|id| graph.ids.get(id))
-                && children.contains(child)
-                && installed.contains(&index)
-            {
-                graph.child_sizes.entry(*child).or_default().push(index);
-                moved.insert(index);
+        // A mask keeps the parent's constraint list under trait control.
+        if !held.is_empty() && !variation::has_masks(element) {
+            let mut moved = BTreeSet::new();
+            let cell_children = if element.name == "tableViewCell" {
+                table::cell_contents(graph, element)?
+            } else {
+                Vec::new()
+            };
+            for (spec, &index) in constraints(element).zip(&held) {
+                if spec.attribute("secondItem").is_none()
+                    && matches!(spec.attribute("firstAttribute"), Some("width" | "height"))
+                    && let Some(child) =
+                        spec.attribute("firstItem").and_then(|id| graph.ids.get(id))
+                    && (children.contains(child) || cell_children.contains(child))
+                    && installed.contains(&index)
+                {
+                    graph.child_sizes.entry(*child).or_default().push(index);
+                    moved.insert(index);
+                }
             }
+            installed.retain(|c| !moved.contains(c));
         }
-        installed.retain(|c| !moved.contains(c));
-        if let Some(sizes) = graph.child_sizes.remove(&object) {
-            installed.extend(sizes);
+        if let Some(mut sizes) = graph.child_sizes.remove(&object) {
+            sizes.append(&mut installed);
+            installed = sizes;
         }
     }
     let own = [(&*guides.constraints), &installed].concat();
@@ -692,7 +709,9 @@ pub(super) fn view_attributes(
         let id = id_of(guide)?;
         let guide = graph.ids[id];
         // An old document has the guide of a content view in the cell, and `ibtool` moves it.
-        let is_moved = element.name == "view"
+        let simulator = graph.context.simulator_layout();
+        let is_moved = !simulator
+            && element.name == "view"
             && scope.collection_content.contains(id_of(element)?)
             && !children.is_empty();
         // The view of a scene keeps the guide of a constraint that is not there now.
@@ -705,7 +724,11 @@ pub(super) fn view_attributes(
             ];
             items.contains(&Some(id)) && (is_root || installed.contains(object))
         });
-        if is_used || is_moved {
+        // A constraint outside a visual effect can use the content view's guide.
+        let external = simulator
+            && scope.effect_content.contains_key(id_of(element)?)
+            && scope.related_outside.contains_key(id);
+        if is_used || is_moved || external {
             let array = graph.collection("NSMutableArray", &[guide]);
             attributes.push(("UIViewLayoutGuides", at(array)));
         }

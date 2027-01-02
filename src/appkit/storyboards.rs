@@ -55,7 +55,7 @@ fn placeholder(archive: &mut Archive) -> usize {
 struct Segue<'a> {
     id: &'a str,
     class: &'static str,
-    identifier: &'a str,
+    identifier: Option<&'a str>,
     destination: &'a str,
     destination_uuid: Option<&'a str>,
     custom_class: Option<&'a str>,
@@ -111,9 +111,7 @@ fn segues<'a, 'input>(
         result.push(Segue {
             id: id(connection)?,
             class,
-            identifier: connection
-                .attribute("identifier")
-                .context("Missing AppKit segue identifier")?,
+            identifier: connection.attribute("identifier"),
             destination,
             destination_uuid: destination_uuid.as_deref(),
             custom_class,
@@ -154,7 +152,13 @@ fn segue_templates(
     let mut values = Vec::new();
     for segue in segues {
         let mut fields = vec![
-            ("NSIdentifier", archive.string(segue.identifier)),
+            (
+                "NSIdentifier",
+                segue
+                    .identifier
+                    .map(|identifier| archive.string(identifier))
+                    .unwrap_or_else(|| reference(0)),
+            ),
             (
                 "NSTrigger",
                 archive.string(if segue.upstream.is_some() {
